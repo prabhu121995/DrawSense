@@ -13,10 +13,12 @@ from __future__ import annotations
 import time
 from datetime import timedelta
 
+import html
+
 import pandas as pd
 import streamlit as st
 
-from toto_ml import db, fourd_inspired, retrain
+from toto_ml import db, fourd_inspired, retrain, strength
 from toto_ml.artifact import DEFAULT_ARTIFACT_DIR, load_artifact, next_draw_date
 from toto_ml.evaluation.repeats import p_any_earlier, p_share_at_least, past_matches, repeat_report
 from toto_ml.metrics import metrics
@@ -53,6 +55,9 @@ h1,h2,h3{margin-top:.2rem!important}
   font-size:clamp(14px,4.2vw,17px);margin:2px 3px 2px 0;font-variant-numeric:tabular-nums}
 .ball.sm{width:28px;height:28px;font-size:12px}
 .ball.add{background:transparent;color:inherit;border:2px dashed #2a78d6}
+.ball.strong{background:#c98a00;box-shadow:0 0 0 3px rgba(201,138,0,.35);position:relative}
+.ball.strong::after{content:'★';position:absolute;top:-7px;right:-5px;font-size:12px;color:#c98a00}
+.strongnote{font-size:13px;opacity:.85;margin:-4px 0 8px}
 .sets{display:grid;grid-template-columns:1fr;gap:10px;margin:6px 0 10px}
 @media(min-width:1000px){.sets{grid-template-columns:1fr 1fr}}
 .card{border:1px solid rgba(128,128,128,.25);border-radius:14px;padding:12px 12px 10px}
@@ -83,8 +88,16 @@ h1,h2,h3{margin-top:.2rem!important}
 
 
 # ============================================================================ helpers
-def balls(nums, cls=""):
-    return "".join(f'<span class="ball {cls}">{int(n)}</span>' for n in nums)
+def balls(nums, cls="", strong=(), tips=None):
+    """Number balls; numbers in ``strong`` get the gold strong style, ``tips`` maps number -> hover text."""
+    tips = tips or {}
+    out = []
+    for n in nums:
+        n = int(n)
+        c = f"{cls} strong" if n in strong else cls
+        t = html.escape(tips.get(n, ""), quote=True)
+        out.append(f'<span class="ball {c}" title="{t}">{n}</span>' if t else f'<span class="ball {c}">{n}</span>')
+    return "".join(out)
 
 
 def ram(number, width) -> str:
@@ -299,18 +312,21 @@ def ensure_next_move(bundle, draws):
     return df, meta
 
 
-def show_next_move(df: pd.DataFrame, meta: dict):
+def show_next_move(df: pd.DataFrame, meta: dict, marks: dict | None = None):
     b = meta["based_on"]
     st.subheader(f"Your next move · {nice(meta['next_draw_date'])}")
     st.markdown(f"Built from **{b['n_draws']} draws** · latest {pd.Timestamp(b['last_draw_date']):%d %b %Y}: "
                 f"{balls(b['last_numbers'], 'sm')} + {balls([b['last_additional']], 'sm add')}", unsafe_allow_html=True)
     cards = []
-    for _, s in df.iterrows():
+    marks = marks or {}
+    tips = {n: t for (src, n), t in marks.get("tips", {}).items() if src == "model"}
+    for j, (_, s) in enumerate(df.iterrows()):
         nums = [s[f"n{i}"] for i in range(1, 7)]
+        strong_j = marks["model"][j] if j < len(marks.get("model", [])) else ()
         shape = " · typical shape" if str(s.get("typical_shape")) == "True" else ""
         cards.append(
             f'<div class="card"><div class="cardhead"><span class="rank">#{int(s["rank"])}</span>'
-            f'<span class="tag">{s["model"]}</span></div><div>{balls(nums)}</div>'
+            f'<span class="tag">{s["model"]}</span></div><div>{balls(nums, strong=strong_j, tips=tips)}</div>'
             f'<div class="setmeta"><span class="value">+{s["prize_value_pct"]:.0f}% prize value</span> '
             f'{int(s["odd"])} odd / {int(s["even"])} even · sum {int(s["sum"])}{shape}</div></div>')
     st.markdown(f'<div class="sets">{"".join(cards)}</div>', unsafe_allow_html=True)
@@ -327,10 +343,29 @@ def cached_fourd_inspired(draws_key: tuple, fourd_mtime: float, _draws) -> dict:
     return fourd_inspired.predict(_draws)
 
 
-def show_fourd_inspired(draws: pd.DataFrame):
-    """Third source: sets from the last three 4D draws. Separate from the two models above."""
+def fourd_result(draws: pd.DataFrame) -> dict:
     path = db.FOURD_PATH
-    r = cached_fourd_inspired(tuple(draws["draw_number"]), path.stat().st_mtime if path.exists() else 0.0, draws)
+    return cached_fourd_inspired(tuple(draws["draw_number"]), path.stat().st_mtime if path.exists() else 0.0, draws)
+
+
+@st.cache_data(show_spinner="Checking the strong numbers on past draws…")
+def cached_strong_backtest(draws_key: tuple, fourd_mtime: float, _draws) -> dict:
+    return strength.backtest(_draws, fourd_inspired.load_fourd())
+
+
+def show_strong_summary(marks: dict):
+    if not marks.get("top"):
+        return
+    st.markdown(f'<div class="cardhead"><b>Strongest 3 overall</b></div>'
+                f'<div>{balls(marks["top"], "strong")}</div>', unsafe_allow_html=True)
+    st.markdown('<div class="strongnote">★ Gold balls are the 3 strong numbers inside each set. '
+                'Hover over a ball for the reason.</div>', unsafe_allow_html=True)
+
+
+def show_fourd_inspired(draws: pd.DataFrame, r: dict, marks: dict | None = None):
+    """Third source: sets from the last three 4D draws. Separate from the two models above."""
+    marks = marks or {}
+    tips = {n: t for (src, n), t in marks.get("tips", {}).items() if src == "fourd"}
     st.subheader("4D-inspired sets")
     if not r.get("ok"):
         st.info(r.get("reason", "No 4D results yet. Tap **Get latest results** first."))
@@ -338,9 +373,10 @@ def show_fourd_inspired(draws: pd.DataFrame):
     src = " · ".join(f"{nice(x['draw_date'])} ({x['first']}, {x['second']}, {x['third']})" for x in r["based_on_4d"])
     st.markdown(f"From the last three 4D draws: {src}")
     cards = [f'<div class="card"><div class="cardhead"><span class="rank">#{s["rank"]}</span>'
-             f'<span class="tag">{fourd_inspired.LABEL}</span></div><div>{balls(s["numbers"])}</div>'
+             f'<span class="tag">{fourd_inspired.LABEL}</span></div>'
+             f'<div>{balls(s["numbers"], strong=marks["fourd"][j] if marks.get("fourd") else (), tips=tips)}</div>'
              f'<div class="setmeta">{s["odd"]} odd / {s["even"]} even · sum {s["sum"]}</div></div>'
-             for s in r["sets"]]
+             for j, s in enumerate(r["sets"])]
     st.markdown(f'<div class="sets">{"".join(cards)}</div>', unsafe_allow_html=True)
 
     b = r["backtest"]
@@ -359,6 +395,22 @@ def show_fourd_inspired(draws: pd.DataFrame):
         st.caption(f"Checked on **{b['n_draws']} past TOTO draws**, each using only the three 4D draws before it. "
                    "Compare each figure with what random numbers score: a method that really uses 4D to "
                    "predict TOTO would beat random by a clear margin.")
+    path = db.FOURD_PATH
+    sb = cached_strong_backtest(tuple(draws["draw_number"]), path.stat().st_mtime if path.exists() else 0.0, draws)
+    if sb["n_draws"]:
+        st.metric("Strong 3: hits per draw", f"{sb['strong_hits_avg']:.2f}",
+                  f"{sb['strong_hits_avg'] - sb['strong_hits_expected']:+.2f} vs random", delta_color="off",
+                  help=f"Average winning numbers among the 3 strong numbers of each 4D-inspired set over "
+                       f"{sb['n_draws']} past draws. Three random numbers average {sb['strong_hits_expected']:.2f}.")
+    with st.expander("How the strong numbers (★) are chosen"):
+        st.markdown(
+            "Every number 1–49 gets a strength from four signals, each ranked 0–1 among the 49 numbers:\n\n"
+            "- **Own source (40%)**: its 4D weight for 4D-inspired sets, its model rank for model sets.\n"
+            "- **Both sources agree (30%)**: it is in the 4D pool of 18 *and* in the model's sets.\n"
+            "- **Recent form (20%)**: times drawn in the last 20 TOTO draws.\n"
+            "- **Axis & Mirror link (10%)**: it is the axis or mirror of a number in the last TOTO draw.\n\n"
+            "The 3 numbers with the highest strength in each set are marked ★. The check on past draws uses the "
+            "4D sets only (the model's past rankings are not stored, so *both sources agree* is left out there).")
     with st.expander("How the 4D-inspired numbers are found"):
         st.markdown(
             "1. Every 4D number from the last three draws (1st, 2nd, 3rd, 10 Starter, 10 Consolation) is split "
@@ -398,15 +450,20 @@ def toto_page():
     bundle = bundle_or_none()
     last_date = pd.to_datetime(draws["draw_date"]).max().date()
 
+    nm_df, nm_meta = (None, None) if bundle is None else ensure_next_move(bundle, draws)
+    r4 = fourd_result(draws)
+    model_sets = ([[int(s[f"n{i}"]) for i in range(1, 7)] for _, s in nm_df.iterrows()]
+                  if nm_df is not None else None)
+    model_ranks = ({int(x["number"]): int(x["rank"]) for x in nm_meta.get("top_numbers", [])}
+                   if nm_meta else None)
+    marks = strength.mark_final(draws, r4, model_sets, model_ranks)
+    show_strong_summary(marks)
     if bundle is None:
         st.info("Run the full benchmark once to create the model (Model tab).")
-        nm_df, nm_meta = None, None
-    else:
-        nm_df, nm_meta = ensure_next_move(bundle, draws)
-        if nm_df is not None:
-            show_next_move(nm_df, nm_meta)
-            highlights(nm_meta, len(draws))
-    show_fourd_inspired(draws)
+    elif nm_df is not None:
+        show_next_move(nm_df, nm_meta, marks)
+        highlights(nm_meta, len(draws))
+    show_fourd_inspired(draws, r4, marks)
 
     t_guide, t_am, t_add, t_hist, t_model = st.tabs(["Number guide", "Axis & Mirror", "Add results", "History", "Model"])
 

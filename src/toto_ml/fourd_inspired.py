@@ -131,5 +131,6 @@ def predict(draws: pd.DataFrame, fourd: pd.DataFrame | None = None) -> dict:
                          "first": r.first, "second": r.second, "third": r.third} for r in win.itertuples()],
         "sets": sets,
         "pool": [{"rank": i + 1, "number": n, "weight": round(scores[n], 2)} for i, n in enumerate(order[:POOL])],
+        "scores": scores,
         "backtest": backtest(draws, fourd),
     }
