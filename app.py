@@ -2,18 +2,19 @@
 
 Run:  uv run streamlit run app.py      (opens http://localhost:8501)
 
-* Get latest results - ETL for both games: scrape TOTO + 4D -> CSV files -> drawsense.db -> TOTO model + next move
-* Game switch        - TOTO or 4D (a filter over the same database; ?game=4d in the URL opens 4D)
-* TOTO               - your next move (model), number guide, Axis & Mirror, add results, history, model
-* 4D                 - any draw with Axis & Mirror metrics, number check, history filters, stats, the chart
-* Database           - what is stored in drawsense.db, ETL log, download
+* Header (every page) - is the data up to date? + Update button: scrape TOTO + 4D -> CSV -> drawsense.db -> model
+* Home                - latest TOTO and 4D results, your next move, recent draws, links to the detail pages
+* TOTO  (/toto)       - all results, your next move, number guide, Axis & Mirror, add results, history, model
+* 4D    (/4d)         - any draw with Axis & Mirror metrics, number check, history filters, stats, the chart
+* Data  (/data)       - daily auto-update setting, what is stored in drawsense.db, ETL log, download
 """
 from __future__ import annotations
 
-import time
-from datetime import timedelta
-
 import html
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from datetime import time as dtime
 
 import pandas as pd
 import streamlit as st
@@ -27,6 +28,11 @@ from toto_ml.store import STORE_PATH, add_draw, backup_path, delete_last, load_s
 
 MODEL_FILE = DEFAULT_ARTIFACT_DIR / "model.joblib"
 FOURD_DAYS = {2, 5, 6}  # 4D draws: Wednesday, Saturday, Sunday
+TOTO_DAYS = {0, 3}      # TOTO draws: Monday, Thursday
+SGT = timezone(timedelta(hours=8))                      # Singapore time (no daylight saving)
+RESULTS_OUT = {"toto": dtime(22, 0), "4d": dtime(19, 0)}  # results are online ~30 min after the draw
+DRAW_TIME = {"toto": "9:30pm", "4d": "6:30pm"}
+SETTINGS_FILE = DEFAULT_ARTIFACT_DIR.parent / "ui_settings.json"
 PRIZE_LABEL = {"1st": "1st Prize", "2nd": "2nd Prize", "3rd": "3rd Prize", "starter": "Starter",
                "consolation": "Consolation", "main": "Winning", "additional": "Additional"}
 
@@ -42,13 +48,26 @@ h1,h2,h3{margin-top:.2rem!important}
 .stTabs [data-baseweb="tab-list"]::-webkit-scrollbar{display:none}
 .stTabs [data-baseweb="tab"]{padding:8px 12px;white-space:nowrap;font-size:15px}
 [data-testid="stMetric"]{background:rgba(128,128,128,.07);border-radius:12px;padding:10px 12px}
-/* ---- brand bar ---- */
+/* ---- brand bar + freshness ---- */
 .brand{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:2px}
 .brand b{font-size:clamp(22px,6vw,30px);letter-spacing:-.01em}
 .brand span{opacity:.7;font-size:14px}
-.status{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0 4px}
-.status div{background:rgba(128,128,128,.08);border-radius:12px;padding:8px 10px;font-size:13px;line-height:1.35}
+.status{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0 6px}
+.status div{background:rgba(128,128,128,.08);border-radius:12px;padding:8px 10px;font-size:13px;line-height:1.4;
+  border-left:4px solid #1f9d55}
+.status div.due{border-left-color:#d97706;background:rgba(217,119,6,.10)}
 .status b{font-size:15px}
+.status .st-ok{color:#1f9d55;font-weight:700} .status .st-due{color:#d97706;font-weight:700}
+/* ---- navigation bar ---- */
+[data-testid="stPageLink"] a{border:1px solid rgba(128,128,128,.25);border-radius:999px;padding:2px 12px}
+[data-testid="stPageLink"] a:hover{border-color:#2a78d6}
+.navnote{font-size:13px;opacity:.75;margin:-2px 0 6px}
+/* ---- home ---- */
+.h2{font-size:18px;font-weight:800;margin:18px 0 6px}
+.home-grid{display:grid;grid-template-columns:1fr;gap:10px}
+@media(min-width:900px){.home-grid{grid-template-columns:1fr 1fr}}
+.prize{font-size:13px;opacity:.9;margin-top:8px;line-height:1.6}
+.prize b{font-size:15px}
 /* ---- balls and set cards ---- */
 .ball{display:inline-flex;align-items:center;justify-content:center;width:clamp(34px,10vw,44px);
   height:clamp(34px,10vw,44px);border-radius:50%;background:#2a78d6;color:#fff;font-weight:700;
@@ -57,7 +76,31 @@ h1,h2,h3{margin-top:.2rem!important}
 .ball.add{background:transparent;color:inherit;border:2px dashed #2a78d6}
 .ball.strong{background:#c98a00;box-shadow:0 0 0 3px rgba(201,138,0,.35);position:relative}
 .ball.strong::after{content:'★';position:absolute;top:-7px;right:-5px;font-size:12px;color:#c98a00}
-.strongnote{font-size:13px;opacity:.85;margin:-4px 0 8px}
+.strongnote{font-size:13px;opacity:.85;margin:4px 0 8px}
+.stronggrid{display:grid;grid-template-columns:1fr;gap:10px;margin:6px 0 8px}
+@media(min-width:700px){.stronggrid{grid-template-columns:1fr 1fr}}
+.plus{font-weight:700;opacity:.6;margin:0 4px 0 2px;vertical-align:middle}
+.sets.one{grid-template-columns:1fr!important;gap:6px;margin:4px 0 6px}
+/* compact cards on Home: rank · balls · tag on one line, details underneath */
+.sets.one .card{display:grid;grid-template-columns:auto 1fr auto;align-items:center;column-gap:10px;row-gap:2px;
+  padding:6px 10px;border-radius:12px}
+.sets.one .cardhead{display:contents}
+.sets.one .rank{font-size:15px;grid-column:1;grid-row:1}
+.sets.one .tag{grid-column:3;grid-row:1;justify-self:end;font-size:11px;padding:1px 7px;white-space:nowrap}
+.sets.one .card>div:nth-child(2){grid-column:2;grid-row:1}
+.sets.one .setmeta{grid-column:1/-1;grid-row:2;font-size:12px;margin-top:0;line-height:1.4}
+.sets.one .value{padding:0 6px}
+.sets.one .ball{width:clamp(28px,8vw,34px);height:clamp(28px,8vw,34px);font-size:clamp(12px,3.6vw,14px);margin:1px 2px 1px 0}
+.sets.one .ball.strong{box-shadow:0 0 0 2px rgba(201,138,0,.35)}
+.sets.one .ball.strong::after{font-size:10px;top:-6px;right:-4px}
+.stronggrid .strongbox{padding:8px 12px}
+.stronggrid .strongline{font-size:clamp(22px,6vw,28px);margin:0 0 4px}
+.stronggrid .strongbox .ball{width:30px;height:30px;font-size:13px}
+.movehead{font-size:18px;font-weight:800;margin:10px 0 0}
+.movesub{font-size:13px;opacity:.75;margin:0 0 6px}
+.strongbox{border:2px solid rgba(201,138,0,.55);background:rgba(201,138,0,.08);border-radius:14px;padding:10px 12px}
+.strongbox .lbl,.lbl{font-size:12px;font-weight:700;opacity:.8;text-transform:uppercase;letter-spacing:.05em}
+.strongline{font-size:clamp(26px,8vw,36px);font-weight:800;letter-spacing:.04em;color:#c98a00;font-variant-numeric:tabular-nums;margin:2px 0 6px}
 .sets{display:grid;grid-template-columns:1fr;gap:10px;margin:6px 0 10px}
 @media(min-width:1000px){.sets{grid-template-columns:1fr 1fr}}
 .card{border:1px solid rgba(128,128,128,.25);border-radius:14px;padding:12px 12px 10px}
@@ -83,12 +126,14 @@ h1,h2,h3{margin-top:.2rem!important}
 .fd-cell .n{font-size:clamp(18px,5.5vw,22px);font-weight:700;letter-spacing:.05em;font-variant-numeric:tabular-nums}
 .tm{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px}
 .tm div{text-align:center}
+.fd-grid.sm .fd-cell{padding:3px 2px} .fd-grid.sm .n{font-size:16px}
+@media(min-width:560px){.fd-grid.sm{grid-template-columns:repeat(5,1fr)}}
 .big{font-size:clamp(30px,10vw,44px);font-weight:800;letter-spacing:.06em;font-variant-numeric:tabular-nums}
 </style>""", unsafe_allow_html=True)
 
 
 # ============================================================================ helpers
-def balls(nums, cls="", strong=(), tips=None):
+def balls(nums, cls="", strong=(), tips=None, pad=False):
     """Number balls; numbers in ``strong`` get the gold strong style, ``tips`` maps number -> hover text."""
     tips = tips or {}
     out = []
@@ -96,7 +141,8 @@ def balls(nums, cls="", strong=(), tips=None):
         n = int(n)
         c = f"{cls} strong" if n in strong else cls
         t = html.escape(tips.get(n, ""), quote=True)
-        out.append(f'<span class="ball {c}" title="{t}">{n}</span>' if t else f'<span class="ball {c}">{n}</span>')
+        label = f"{n:02d}" if pad else n
+        out.append(f'<span class="ball {c}" title="{t}">{label}</span>' if t else f'<span class="ball {c}">{label}</span>')
     return "".join(out)
 
 
@@ -234,28 +280,60 @@ def chart_tab():
                "The same rules are applied to every drawn number in `draw_numbers`.")
 
 
-# ============================================================================ header + ETL
-db.ensure_db()
-retrain_panel()
-running = retrain.is_running()
-summ = q_summary(db_key()).set_index("game")
+# ============================================================================ header: freshness + Update
+def load_settings() -> dict:
+    try:
+        return {"auto_update": True, **json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))}
+    except (OSError, ValueError):
+        return {"auto_update": True}
 
 
-def game_status(g):
-    r = summ.loc[g]
+def save_settings(**kw) -> None:
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps({**load_settings(), **kw}, indent=2), encoding="utf-8")
+
+
+def next_game_draw(game: str, last) -> pd.Timestamp:
+    days = TOTO_DAYS if game == "toto" else FOURD_DAYS
+    d = pd.Timestamp(last) + timedelta(days=1)
+    while d.weekday() not in days:
+        d += timedelta(days=1)
+    return d
+
+
+def freshness(game: str) -> dict:
+    """Latest saved draw, the next regular draw, and whether its result should already be online."""
+    r = summ.loc[game]
     if not r["draws"]:
-        return f"<div><b>{r['name']}</b><br>no draws yet</div>"
-    return f"<div><b>{r['name']}</b> · {int(r['draws'])} draws<br>latest {nice(r['last_date'])}</div>"
+        return {"last": None, "next": None, "missing": True}
+    nxt = next_game_draw(game, r["last_date"])
+    out_at = datetime.combine(nxt.date(), RESULTS_OUT[game], SGT)
+    return {"last": r["last_date"], "next": nxt, "missing": datetime.now(SGT) >= out_at}
 
 
-st.markdown('<div class="brand"><b>DrawSense</b><span>Singapore TOTO &amp; 4D · one database</span></div>'
-            f'<div class="status">{game_status("toto")}{game_status("4d")}</div>', unsafe_allow_html=True)
+def ago(ts: str | None) -> str:
+    if not ts:
+        return "never"
+    mins = (datetime.now(timezone.utc) - pd.Timestamp(ts).to_pydatetime()).total_seconds() / 60
+    if mins < 1:
+        return "just now"
+    if mins < 60:
+        return f"{mins:.0f} min ago"
+    if mins < 48 * 60:
+        return f"{mins / 60:.0f} h ago"
+    return f"{mins / 1440:.0f} days ago"
 
-if st.button("⟳  Get latest results (TOTO + 4D)", type="primary", width="stretch", disabled=running,
-             help="Downloads new official TOTO and 4D results from Singapore Pools, stores both in drawsense.db, "
-                  "updates the TOTO model and your next move."):
+
+def last_checked() -> str | None:
+    h = db.etl_history(1)
+    return str(h["started_at"].iloc[0]) if len(h) else None
+
+
+def run_update(auto: bool = False) -> None:
+    """ETL for both games: scrape only new draws -> CSV files -> drawsense.db -> TOTO model + next move."""
     from toto_ml.etl import run_etl
-    with st.status("Getting the latest results…", expanded=True) as status:
+    label = "New results are out: getting them now…" if auto else "Getting the latest results…"
+    with st.status(label, expanded=True) as status:
         box = st.empty()
         shown: list[str] = []
 
@@ -265,12 +343,16 @@ if st.button("⟳  Get latest results (TOTO + 4D)", type="primary", width="stret
 
         res = run_etl(on_line=on_line)
         f = res["fourd"]
-        msg = f"TOTO +{res['added']} (to {res['last_draw_date']}) · 4D +{f['added']} (to {f['last_draw_date']})"
+        msg = f"TOTO +{res['added']} (to {nice(res['last_draw_date'])}) · 4D +{f['added']}" + (
+            f" (to {nice(f['last_draw_date'])})" if f["last_draw_date"] else "")
         if res["ok"] and f["ok"]:
             status.update(label=msg, state="complete", expanded=False)
-            kind = "success" if res["added"] or f["added"] else "info"
-            text = (f"Saved to the database: {msg}." if res["added"] or f["added"]
-                    else "You already have the latest TOTO and 4D results.")
+            if res["added"] or f["added"]:
+                kind, text = "success", f"New results saved: {msg}. Your next move is updated."
+            else:
+                kind, text = "info", ("Singapore Pools has not published a newer result yet. "
+                                      "Try again a little later." if any_missing else
+                                      "You already have the latest TOTO and 4D results.")
         else:
             status.update(label="Could not reach Singapore Pools for every game", state="error", expanded=True)
             kind, text = "warning", (f"{msg}. Part of the download failed; try again in a few minutes. "
@@ -279,6 +361,48 @@ if st.button("⟳  Get latest results (TOTO + 4D)", type="primary", width="stret
     st.cache_resource.clear()
     st.cache_data.clear()
     st.rerun()
+
+
+def status_box(game: str, f: dict) -> str:
+    name = "TOTO" if game == "toto" else "4D"
+    if f["last"] is None:
+        return f'<div class="due"><b>{name}</b><br><span class="st-due">● No results yet</span></div>'
+    latest = f"latest {pd.Timestamp(f['last']):%a %d %b}"
+    if f["missing"]:
+        return (f'<div class="due"><b>{name}</b> · {latest}<br>'
+                f'<span class="st-due">● New result out</span> for {pd.Timestamp(f["next"]):%a %d %b}</div>')
+    return (f'<div><b>{name}</b> · {latest}<br><span class="st-ok">✓ Up to date</span> · '
+            f'next {pd.Timestamp(f["next"]):%a %d %b}, {DRAW_TIME[game]}</div>')
+
+
+db.ensure_db()
+retrain_panel()
+running = retrain.is_running()
+summ = q_summary(db_key()).set_index("game")
+fresh = {g: freshness(g) for g in ("toto", "4d")}
+any_missing = any(f["missing"] for f in fresh.values())
+checked = last_checked()
+
+st.markdown('<div class="brand"><b>🎯 DrawSense</b><span>Singapore TOTO &amp; 4D</span></div>'
+            f'<div class="status">{status_box("toto", fresh["toto"])}{status_box("4d", fresh["4d"])}</div>',
+            unsafe_allow_html=True)
+
+# Daily auto-update: when a draw's result should be online but is not saved yet, fetch it once on opening the app
+# (at most every 30 minutes, so a result Singapore Pools has not published yet is not retried on every click).
+_settings = load_settings()
+_tried = st.session_state.get("auto_tried", 0.0)
+if (_settings["auto_update"] and any_missing and not running and summ.loc["4d", "draws"]
+        and time.time() - _tried > 30 * 60):
+    st.session_state["auto_tried"] = time.time()
+    run_update(auto=True)
+
+if st.button("⟳  Get new results & update predictions" if any_missing else "⟳  Check for new results",
+             type="primary" if any_missing else "secondary", width="stretch", disabled=running,
+             help="Downloads only the new official TOTO and 4D results from Singapore Pools, saves them in "
+                  "drawsense.db and refreshes the TOTO model and your next move. Takes a few seconds."):
+    run_update()
+st.markdown(f'<div class="navnote">Last checked {ago(checked)}'
+            f'{" · auto-update on" if _settings["auto_update"] else ""}</div>', unsafe_allow_html=True)
 
 if "flash" in st.session_state:
     kind, msg = st.session_state.pop("flash")
@@ -293,13 +417,6 @@ if done:
         st.error("The full benchmark stopped before finishing.")
         st.code(done.get("error") or "", language=None)
 
-qp = st.query_params.get("game", "toto").lower()
-game_label = st.segmented_control("Game", ["TOTO", "4D"], default="4D" if qp == "4d" else "TOTO",
-                                  required=True, width="stretch", label_visibility="collapsed", key="game")
-game = "4d" if game_label == "4D" else "toto"
-if st.query_params.get("game") != game:
-    st.query_params["game"] = game
-
 
 # ============================================================================ TOTO
 def ensure_next_move(bundle, draws):
@@ -312,13 +429,62 @@ def ensure_next_move(bundle, draws):
     return df, meta
 
 
-def show_next_move(df: pd.DataFrame, meta: dict, marks: dict | None = None):
+def show_next_move(df: pd.DataFrame, meta: dict, marks: dict | None = None, compact: bool = False):
     b = meta["based_on"]
-    st.subheader(f"Your next move · {nice(meta['next_draw_date'])}")
+    if compact:
+        st.markdown(f'<div class="h2">Your next move · TOTO {nice(meta["next_draw_date"])}</div>',
+                    unsafe_allow_html=True)
+    else:
+        st.subheader(f"Your next move · {nice(meta['next_draw_date'])}")
     st.markdown(f"Built from **{b['n_draws']} draws** · latest {pd.Timestamp(b['last_draw_date']):%d %b %Y}: "
                 f"{balls(b['last_numbers'], 'sm')} + {balls([b['last_additional']], 'sm add')}", unsafe_allow_html=True)
+    st.markdown(model_cards_html(df, marks or {}, meta=meta), unsafe_allow_html=True)
+    if compact:
+        return
+    out = df.copy()
+    out.insert(out.columns.get_loc("n6") + 1, "additional", model_additionals(df, meta))
+    st.download_button("Download your next move (CSV)", out.to_csv(index=False),
+                       f"drawsense_next_move_{meta['next_draw_date']}.csv", "text/csv", width="stretch")
+    st.caption("**Prize value** is the estimated share of a prize for this set compared with an average set: "
+               "these numbers are chosen by fewer players, so a win is shared with fewer people. "
+               "**Validated model** sets come from the model checked on draws it had never seen; "
+               "**Full-history model** sets come from the same model trained on every draw.")
+
+
+def pick_additionals(sets: list[list[int]], order: list[int], avoid: set[int] = frozenset()) -> list[int | None]:
+    """One additional number per set, like a real TOTO result: the best number in ``order`` that is not in the set,
+    not in ``avoid`` and not already the additional number of an earlier set."""
+    used, out = set(), []
+    for nums in sets:
+        pick = next((n for n in order if n not in nums and n not in avoid and n not in used), None)
+        if pick is None:  # every ranked number is taken: fall back to any free number
+            pick = next((n for n in range(1, 50) if n not in nums and n not in used), None)
+        used.add(pick)
+        out.append(pick)
+    return out
+
+
+def model_additionals(df: pd.DataFrame, meta: dict | None) -> list[int | None]:
+    """Model sets: the highest model-ranked number outside the set."""
+    order = [int(x["number"]) for x in sorted((meta or {}).get("top_numbers", []), key=lambda x: x["rank"])]
+    return pick_additionals([[int(s[f"n{i}"]) for i in range(1, 7)] for _, s in df.iterrows()], order)
+
+
+def fourd_additionals(r: dict) -> list[int | None]:
+    """4D-inspired sets: the heaviest 4D numbers after the pool of 18 (ranks 19, 20, 21)."""
+    order = [int(n) for n, _ in sorted(r.get("scores", {}).items(), key=lambda x: (-x[1], int(x[0])))]
+    pool = {int(n) for x in r["sets"] for n in x["numbers"]}
+    return pick_additionals([[int(n) for n in x["numbers"]] for x in r["sets"]], order, avoid=pool)
+
+
+def plus_additional(n) -> str:
+    return f'<span class="plus">+</span>{balls([n], "add")}' if n is not None else ""
+
+
+def model_cards_html(df: pd.DataFrame, marks: dict, one: bool = False, meta: dict | None = None) -> str:
+    """The model's next-move sets as cards (6 numbers + additional); ``one`` = a single column (half-width panel)."""
+    extra = model_additionals(df, meta)
     cards = []
-    marks = marks or {}
     tips = {n: t for (src, n), t in marks.get("tips", {}).items() if src == "model"}
     for j, (_, s) in enumerate(df.iterrows()):
         nums = [s[f"n{i}"] for i in range(1, 7)]
@@ -326,16 +492,11 @@ def show_next_move(df: pd.DataFrame, meta: dict, marks: dict | None = None):
         shape = " · typical shape" if str(s.get("typical_shape")) == "True" else ""
         cards.append(
             f'<div class="card"><div class="cardhead"><span class="rank">#{int(s["rank"])}</span>'
-            f'<span class="tag">{s["model"]}</span></div><div>{balls(nums, strong=strong_j, tips=tips)}</div>'
+            f'<span class="tag">{s["model"]}</span></div>'
+            f'<div>{balls(nums, strong=strong_j, tips=tips)}{plus_additional(extra[j])}</div>'
             f'<div class="setmeta"><span class="value">+{s["prize_value_pct"]:.0f}% prize value</span> '
             f'{int(s["odd"])} odd / {int(s["even"])} even · sum {int(s["sum"])}{shape}</div></div>')
-    st.markdown(f'<div class="sets">{"".join(cards)}</div>', unsafe_allow_html=True)
-    st.download_button("Download your next move (CSV)", df.to_csv(index=False),
-                       f"drawsense_next_move_{meta['next_draw_date']}.csv", "text/csv", width="stretch")
-    st.caption("**Prize value** is the estimated share of a prize for this set compared with an average set: "
-               "these numbers are chosen by fewer players, so a win is shared with fewer people. "
-               "**Validated model** sets come from the model checked on draws it had never seen; "
-               "**Full-history model** sets come from the same model trained on every draw.")
+    return f'<div class="sets{" one" if one else ""}">{"".join(cards)}</div>'
 
 
 @st.cache_data(show_spinner="Reading the last three 4D draws…")
@@ -353,31 +514,78 @@ def cached_strong_backtest(draws_key: tuple, fourd_mtime: float, _draws) -> dict
     return strength.backtest(_draws, fourd_inspired.load_fourd())
 
 
-def show_strong_summary(marks: dict):
-    if not marks.get("top"):
-        return
-    st.markdown(f'<div class="cardhead"><b>Strongest 3 overall</b></div>'
-                f'<div>{balls(marks["top"], "strong")}</div>', unsafe_allow_html=True)
-    st.markdown('<div class="strongnote">★ Gold balls are the 3 strong numbers inside each set. '
-                'Hover over a ball for the reason.</div>', unsafe_allow_html=True)
+def show_strong_summary(marks: dict, table: bool = True):
+    """TOTO strong numbers (model sets) and 4D strong numbers (4D-inspired sets) side by side, then one table."""
+    tips = marks.get("tips", {})
+
+    def box(src: str, title: str) -> str:
+        top = marks.get(f"top_{src}", [])
+        if not top:
+            return ""
+        tip = {n: tips.get((src, n), "") for n in top}
+        return (f'<div class="strongbox"><div class="lbl">{title}</div>'
+                f'<div class="strongline">{" · ".join(f"{n:02d}" for n in top)}</div>'
+                f'<div>{balls(top, "strong", tips=tip, pad=True)}</div></div>')
+
+    boxes = box("model", "TOTO strong numbers") + box("fourd", "4D strong numbers")
+    if boxes:
+        st.markdown(f'<div class="stronggrid">{boxes}</div>', unsafe_allow_html=True)
+    if table:
+        strong_table(marks)
+        strong_note()
+
+
+def strong_note():
+    st.markdown('<div class="strongnote">★ Gold balls are the 3 strong numbers of each set. '
+                'TOTO strong numbers come from the model sets only, 4D strong numbers from the 4D-inspired sets '
+                'only. Hover over a ball for the reason.</div>', unsafe_allow_html=True)
+
+
+def strong_table(marks: dict):
+    """Every ★ number of both sources in one table: TOTO first, then 4D, strongest first."""
+    tips = marks.get("tips", {})
+    rows = []
+    for src, name, set_label in (("model", "TOTO", "TOTO set"), ("fourd", "4D", "4D set")):
+        top = marks.get(f"top_{src}", [])
+        for j, strong_set in enumerate(marks.get(src, []), start=1):
+            for n in strong_set:
+                rows.append({"Source": name, "Number": f"{n:02d}", "In set": f"{set_label} #{j}",
+                             "Strength": round(marks["strength"][(src, n)] * 100),
+                             "Top 3": "★" if n in top else "", "Why": tips.get((src, n), "")})
+    if rows:
+        df = pd.DataFrame(rows)
+        # a number marked in several sets of the same source appears once, with every set it is in
+        df = (df.groupby(["Source", "Number"], sort=False)
+                .agg({"In set": ", ".join, "Strength": "first", "Top 3": "first", "Why": "first"}).reset_index())
+        df["_src"] = df["Source"].map({"TOTO": 0, "4D": 1})
+        df = df.sort_values(["_src", "Strength", "Number"], ascending=[True, False, True]).drop(columns="_src")
+        st.dataframe(df, hide_index=True, width="stretch", height=(len(df) + 1) * 35 + 3,
+                     column_config={"Strength": st.column_config.ProgressColumn(
+                         "Strength", min_value=0, max_value=100, format="%d")})
+
+
+def fourd_inspired_cards(r: dict, marks: dict, one: bool = False) -> str:
+    tips = {n: t for (src, n), t in marks.get("tips", {}).items() if src == "fourd"}
+    extra = fourd_additionals(r)
+    cards = [f'<div class="card"><div class="cardhead"><span class="rank">#{s["rank"]}</span>'
+             f'<span class="tag">{fourd_inspired.LABEL}</span></div>'
+             f'<div>{balls(s["numbers"], strong=marks["fourd"][j] if marks.get("fourd") else (), tips=tips)}'
+             f'{plus_additional(extra[j])}</div>'
+             f'<div class="setmeta">{s["odd"]} odd / {s["even"]} even · sum {s["sum"]}</div></div>'
+             for j, s in enumerate(r["sets"])]
+    return f'<div class="sets{" one" if one else ""}">{"".join(cards)}</div>'
 
 
 def show_fourd_inspired(draws: pd.DataFrame, r: dict, marks: dict | None = None):
     """Third source: sets from the last three 4D draws. Separate from the two models above."""
     marks = marks or {}
-    tips = {n: t for (src, n), t in marks.get("tips", {}).items() if src == "fourd"}
     st.subheader("4D-inspired sets")
     if not r.get("ok"):
-        st.info(r.get("reason", "No 4D results yet. Tap **Get latest results** first."))
+        st.info(r.get("reason", "No 4D results yet. Tap **Get new results** at the top first."))
         return
     src = " · ".join(f"{nice(x['draw_date'])} ({x['first']}, {x['second']}, {x['third']})" for x in r["based_on_4d"])
     st.markdown(f"From the last three 4D draws: {src}")
-    cards = [f'<div class="card"><div class="cardhead"><span class="rank">#{s["rank"]}</span>'
-             f'<span class="tag">{fourd_inspired.LABEL}</span></div>'
-             f'<div>{balls(s["numbers"], strong=marks["fourd"][j] if marks.get("fourd") else (), tips=tips)}</div>'
-             f'<div class="setmeta">{s["odd"]} odd / {s["even"]} even · sum {s["sum"]}</div></div>'
-             for j, s in enumerate(r["sets"])]
-    st.markdown(f'<div class="sets">{"".join(cards)}</div>', unsafe_allow_html=True)
+    st.markdown(fourd_inspired_cards(r, marks), unsafe_allow_html=True)
 
     b = r["backtest"]
     if b["n_draws"]:
@@ -404,13 +612,14 @@ def show_fourd_inspired(draws: pd.DataFrame, r: dict, marks: dict | None = None)
                        f"{sb['n_draws']} past draws. Three random numbers average {sb['strong_hits_expected']:.2f}.")
     with st.expander("How the strong numbers (★) are chosen"):
         st.markdown(
-            "Every number 1–49 gets a strength from four signals, each ranked 0–1 among the 49 numbers:\n\n"
-            "- **Own source (40%)**: its 4D weight for 4D-inspired sets, its model rank for model sets.\n"
-            "- **Both sources agree (30%)**: it is in the 4D pool of 18 *and* in the model's sets.\n"
+            "TOTO strong numbers and 4D strong numbers are picked **separately**: each only from its own sets "
+            "and its own signal, so one source never pushes the other's numbers up.\n\n"
+            "Every number 1–49 gets a strength from three signals, each ranked 0–1 among the 49 numbers:\n\n"
+            "- **Own source (40%)**: its model rank for TOTO (model) sets, its 4D weight for 4D-inspired sets.\n"
             "- **Recent form (20%)**: times drawn in the last 20 TOTO draws.\n"
             "- **Axis & Mirror link (10%)**: it is the axis or mirror of a number in the last TOTO draw.\n\n"
-            "The 3 numbers with the highest strength in each set are marked ★. The check on past draws uses the "
-            "4D sets only (the model's past rankings are not stored, so *both sources agree* is left out there).")
+            "The 3 numbers with the highest strength in each set are marked ★. The 3 strongest of all TOTO sets "
+            "are the **TOTO strong numbers**; the 4D table lists the ★ numbers of every 4D-inspired set.")
     with st.expander("How the 4D-inspired numbers are found"):
         st.markdown(
             "1. Every 4D number from the last three draws (1st, 2nd, 3rd, 10 Starter, 10 Consolation) is split "
@@ -445,11 +654,9 @@ def cached_repeat_report(draws_key: tuple, _draws) -> dict:  # key changes whene
     return repeat_report(_draws, n_sims=150)
 
 
-def toto_page():
-    draws = load_store()
+def toto_context(draws: pd.DataFrame):
+    """Model, saved next move, 4D-inspired sets and the strong-number marks shared by Home and the TOTO page."""
     bundle = bundle_or_none()
-    last_date = pd.to_datetime(draws["draw_date"]).max().date()
-
     nm_df, nm_meta = (None, None) if bundle is None else ensure_next_move(bundle, draws)
     r4 = fourd_result(draws)
     model_sets = ([[int(s[f"n{i}"]) for i in range(1, 7)] for _, s in nm_df.iterrows()]
@@ -457,15 +664,74 @@ def toto_page():
     model_ranks = ({int(x["number"]): int(x["rank"]) for x in nm_meta.get("top_numbers", [])}
                    if nm_meta else None)
     marks = strength.mark_final(draws, r4, model_sets, model_ranks)
-    show_strong_summary(marks)
-    if bundle is None:
-        st.info("Run the full benchmark once to create the model (Model tab).")
-    elif nm_df is not None:
-        show_next_move(nm_df, nm_meta, marks)
-        highlights(nm_meta, len(draws))
-    show_fourd_inspired(draws, r4, marks)
+    return bundle, nm_df, nm_meta, r4, marks
 
-    t_guide, t_am, t_add, t_hist, t_model = st.tabs(["Number guide", "Axis & Mirror", "Add results", "History", "Model"])
+
+@st.cache_data(show_spinner=False)
+def q_toto_results(key) -> pd.DataFrame:
+    return db.query("SELECT * FROM toto_results ORDER BY draw_date DESC")
+
+
+PRIZE_COLS = {"group1_prize": "Group 1 prize", "g1_winning_shares": "G1 winners", "g2_share_amount": "Group 2 share",
+              "g2_winning_shares": "G2 winners", "g3_share_amount": "Group 3 share", "g3_winning_shares": "G3 winners"}
+
+
+def toto_results_table(res: pd.DataFrame) -> pd.DataFrame:
+    out = pd.DataFrame({"Date": res["draw_date"].map(nice), "Draw": res["draw_number"],
+                        "Winning numbers": res[[f"n{i}" for i in range(1, 7)]].astype(int).astype(str).agg("  ".join, axis=1),
+                        "Additional": res["additional"]})
+    for c, label in PRIZE_COLS.items():
+        out[label] = res[c]
+    has_prize = res["group1_prize"].notna()
+    out.loc[has_prize, "G1 winners"] = out.loc[has_prize, "G1 winners"].fillna(0)  # blank = no winner (snowball)
+    return out
+
+
+MONEY = {label: st.column_config.NumberColumn(label, format="$%,d") for c, label in PRIZE_COLS.items() if "winn" not in c}
+
+
+def toto_all_results():
+    res = q_toto_results(db_key())
+    if res.empty:
+        st.info("No TOTO results yet. Tap **Get new results** at the top.")
+        return
+    c1, c2 = st.columns([3, 2])
+    has = c1.multiselect("Draws containing these numbers", list(range(1, 50)), key="tr_has",
+                         placeholder="All draws (tap to filter by numbers)")
+    years = sorted(res["draw_date"].str[:4].unique(), reverse=True)
+    yr = c2.selectbox("Year", ["All years", *years], key="tr_year")
+    view = res
+    if yr != "All years":
+        view = view[view["draw_date"].str.startswith(yr)]
+    if has:
+        nums = view[[f"n{i}" for i in range(1, 7)] + ["additional"]]
+        view = view[nums.isin(has).sum(axis=1) >= len(has)]
+    st.write(f"**{len(view)}** of {len(res)} draws")
+    st.dataframe(toto_results_table(view), hide_index=True, width="stretch", height=460, column_config=MONEY)
+    st.download_button("Download these results (CSV)", view.drop(columns=["draw_id"]).to_csv(index=False),
+                       "toto_results.csv", "text/csv", width="stretch")
+
+
+def toto_page():
+    st.markdown("## 🎱 TOTO")
+    draws = load_store()
+    last_date = pd.to_datetime(draws["draw_date"]).max().date()
+    bundle, nm_df, nm_meta, r4, marks = toto_context(draws)
+
+    t_pred, t_res, t_guide, t_am, t_add, t_hist, t_model = st.tabs(
+        ["Next move", "All results", "Number guide", "Axis & Mirror", "Add results", "Past matches", "Model"])
+
+    with t_pred:
+        show_strong_summary(marks)
+        if bundle is None:
+            st.info("Run the full benchmark once to create the model (Model tab).")
+        elif nm_df is not None:
+            show_next_move(nm_df, nm_meta, marks)
+            highlights(nm_meta, len(draws))
+        show_fourd_inspired(draws, r4, marks)
+
+    with t_res:
+        toto_all_results()
 
     with t_guide:
         if nm_meta and nm_meta.get("top_numbers"):
@@ -484,7 +750,7 @@ def toto_page():
         toto_axis_mirror(draws)
 
     with t_add:
-        st.write("The quickest way is **Get latest results** at the top. You can also add a draw yourself:")
+        st.write("The quickest way is the **Get new results** button at the top. You can also add a draw yourself:")
         with st.form("add_draw", clear_on_submit=True):
             d = st.date_input("Draw date", value=next_draw_date(last_date), format="DD/MM/YYYY")
             main = st.multiselect("Six winning numbers (tap to pick)", list(range(1, 50)), max_selections=6)
@@ -637,21 +903,27 @@ def toto_model(draws, bundle):
 
 
 # ============================================================================ 4D
-def fourd_draw_card(r: pd.Series):
+def fourd_card_html(r: pd.Series, compact: bool = False, title: str = "") -> str:
+    """4D draw: 1st/2nd/3rd, starter and consolation prizes; with R/A/M chips unless ``compact``."""
+    chips = (lambda num: "") if compact else (lambda num: ram(num, 4))
+    grid = "fd-grid sm" if compact else "fd-grid"
+
     def tile(label, num):
-        return f'<div class="fd-tile"><div class="lbl">{label}</div><div class="fd-num">{num}</div>{ram(num, 4)}</div>'
+        return f'<div class="fd-tile"><div class="lbl">{label}</div><div class="fd-num">{num}</div>{chips(num)}</div>'
 
     def cells(prefix):
-        return "".join(f'<div class="fd-cell"><div class="n">{r[f"{prefix}_{i}"]}</div>{ram(r[f"{prefix}_{i}"], 4)}</div>'
+        return "".join(f'<div class="fd-cell"><div class="n">{r[f"{prefix}_{i}"]}</div>{chips(r[f"{prefix}_{i}"])}</div>'
                        for i in range(1, 11) if r.get(f"{prefix}_{i}"))
 
-    st.markdown(
-        f'<div class="card"><div class="cardhead"><b>{nice(r["draw_date"])}</b>'
-        f'<span class="tag">Draw {int(r["draw_number"])}</span></div>'
-        f'<div class="fd-top">{tile("1st", r["first"])}{tile("2nd", r["second"])}{tile("3rd", r["third"])}</div>'
-        f'<div class="sec">Starter prizes</div><div class="fd-grid">{cells("starter")}</div>'
-        f'<div class="sec">Consolation prizes</div><div class="fd-grid">{cells("consolation")}</div></div>',
-        unsafe_allow_html=True)
+    return (f'<div class="card"><div class="cardhead"><b>{title}{nice(r["draw_date"])}</b>'
+            f'<span class="tag">Draw {int(r["draw_number"])}</span></div>'
+            f'<div class="fd-top">{tile("1st", r["first"])}{tile("2nd", r["second"])}{tile("3rd", r["third"])}</div>'
+            f'<div class="sec">Starter prizes</div><div class="{grid}">{cells("starter")}</div>'
+            f'<div class="sec">Consolation prizes</div><div class="{grid}">{cells("consolation")}</div></div>')
+
+
+def fourd_draw_card(r: pd.Series):
+    st.markdown(fourd_card_html(r), unsafe_allow_html=True)
 
 
 def follow_ups(sv: pd.DataFrame, key: str) -> int:
@@ -663,9 +935,10 @@ def follow_ups(sv: pd.DataFrame, key: str) -> int:
 
 
 def fourd_page():
+    st.markdown("## 🔢 4D")
     draws = q_fourd(db_key())
     if draws.empty:
-        st.info("No 4D results yet. Tap **Get latest results** to download them from Singapore Pools "
+        st.info("No 4D results yet. Tap **Get new results** at the top to download them from Singapore Pools "
                 "(the first download takes about 10 minutes, later ones only fetch new draws).")
         return
     st.caption(f"{len(draws)} draws · {nice(draws['draw_date'].iloc[-1])} → {nice(draws['draw_date'].iloc[0])} · "
@@ -743,26 +1016,151 @@ def fourd_page():
         chart_tab()
 
 
-# ============================================================================ database panel
-def database_panel():
-    with st.expander("🗄  Database · drawsense.db"):
-        st.write(f"`{db.DB_PATH}` holds both games. Filter any table with `game = 'toto'` or `game = '4d'`.")
-        st.dataframe(q_summary(db_key()), hide_index=True, width="stretch")
-        a, b = st.columns(2)
-        a.dataframe(db.table_counts(), hide_index=True, width="stretch")
-        hist = db.etl_history(10)
-        b.dataframe(hist if len(hist) else pd.DataFrame({"ETL runs": ["none yet"]}), hide_index=True, width="stretch")
-        if db.DB_PATH.exists():
-            st.download_button("Download drawsense.db", db.DB_PATH.read_bytes(), "drawsense.db",
-                               "application/vnd.sqlite3", width="stretch")
-        if st.button("Rebuild database from the CSV files", width="stretch"):
-            st.session_state["flash"] = ("success", f"Database rebuilt: {db.sync_all()}")
-            st.cache_data.clear()
-            st.rerun()
+# ============================================================================ Data page
+def data_page():
+    st.markdown("## 🗄 Data & updates")
+    st.markdown("**Daily update**")
+    auto = st.toggle("Get new results automatically when I open the app", value=load_settings()["auto_update"],
+                     help="TOTO is drawn Mon & Thu 9:30pm, 4D Wed, Sat & Sun 6:30pm (Singapore time). When a draw's "
+                          "result should be online but is not saved yet, DrawSense downloads it as soon as you open "
+                          "the app, then updates the model and your next move.")
+    if auto != load_settings()["auto_update"]:
+        save_settings(auto_update=auto)
+        st.rerun()
+    with st.expander("Run the update every day without opening the app (Windows Task Scheduler)"):
+        st.write("This runs the same update (both games, database, model, next move) every evening at 10:30pm:")
+        st.code('schtasks /Create /SC DAILY /ST 22:30 /TN "DrawSense update" /TR '
+                '"cmd /c cd /d E:\\Client\\toto\\toto_scraper && uv run toto-ml etl"', language="powershell")
+        st.caption("Run it once in PowerShell. Remove it later with `schtasks /Delete /TN \"DrawSense update\"`.")
+
+    st.markdown("**Update log**")
+    hist = db.etl_history(20)
+    if len(hist):
+        hist = hist.assign(game=hist["game"].str.upper(), ok=hist["ok"].map({1: "✓", 0: "✗"}),
+                           when=hist["started_at"].map(ago))
+        st.dataframe(hist[["when", "game", "ok", "added", "n_draws", "last_draw_date", "message"]],
+                     hide_index=True, width="stretch")
+    else:
+        st.caption("No updates run yet.")
+
+    st.markdown("**Database · drawsense.db**")
+    st.write(f"`{db.DB_PATH}` holds both games. Filter any table with `game = 'toto'` or `game = '4d'`.")
+    a, b = st.columns(2)
+    a.dataframe(q_summary(db_key()), hide_index=True, width="stretch")
+    b.dataframe(db.table_counts(), hide_index=True, width="stretch")
+    if db.DB_PATH.exists():
+        st.download_button("Download drawsense.db", db.DB_PATH.read_bytes(), "drawsense.db",
+                           "application/vnd.sqlite3", width="stretch")
+    if st.button("Rebuild database from the CSV files", width="stretch"):
+        st.session_state["flash"] = ("success", f"Database rebuilt: {db.sync_all()}")
+        st.cache_data.clear()
+        st.rerun()
 
 
-if game == "toto":
-    toto_page()
-else:
-    fourd_page()
-database_panel()
+# ============================================================================ Home
+def toto_latest_html(r: pd.Series) -> str:
+    nums = [int(r[f"n{i}"]) for i in range(1, 7)]
+    g1 = r.get("group1_prize")
+    winners = r.get("g1_winning_shares")
+    prize = ""
+    if pd.notna(g1):
+        who = (f"{int(winners)} winner(s)" if pd.notna(winners) and winners else "no winner · snowballs")
+        prize = f'<div class="prize">Group 1 prize <b>${g1:,.0f}</b> · {who}'
+        if pd.notna(r.get("g2_share_amount")):
+            prize += f' · Group 2 ${r["g2_share_amount"]:,.0f} each'
+        prize += "</div>"
+    return (f'<div class="card"><div class="cardhead"><b>TOTO · {nice(r["draw_date"])}</b>'
+            f'<span class="tag">Draw {int(r["draw_number"])}</span></div>'
+            f'<div>{balls(nums)} {balls([int(r["additional"])], "add")}</div>'
+            f'<div class="setmeta">6 winning numbers + additional (dashed)</div>{prize}</div>')
+
+
+def next_caption(game: str) -> str:
+    f = fresh[game]
+    if f["next"] is None:
+        return ""
+    if f["missing"]:
+        return f"The {nice(f['next'])} result is out but not saved yet: tap **Get new results** at the top."
+    return f"Next draw: {nice(f['next'])}, {DRAW_TIME[game]}"
+
+
+def home_page():
+    if st.query_params.get("game") == "4d":  # old links: ?game=4d
+        st.switch_page(PAGES["4d"])
+    draws = load_store()
+    bundle, nm_df, nm_meta, r4, marks = toto_context(draws)
+    show_strong_summary(marks, table=False)
+
+    # TOTO next move | 4D next move, lined up under the two strong-number boxes
+    if nm_df is not None:
+        toto_col = (f'<div class="movehead">TOTO next move · {nice(nm_meta["next_draw_date"])}</div>'
+                    f'<div class="movesub">From the TOTO model ({nm_meta["based_on"]["n_draws"]} draws) · 6 numbers + additional (dashed)</div>'
+                    + model_cards_html(nm_df, marks, one=True, meta=nm_meta))
+    else:
+        toto_col = ('<div class="movehead">TOTO next move</div><div class="movesub">No model yet: open TOTO → '
+                    'Model and run the full benchmark once.</div>')
+    if r4.get("ok"):
+        src = ", ".join(f"{pd.Timestamp(x['draw_date']):%d %b}" for x in r4["based_on_4d"])
+        nxt = f" · {nice(nm_meta['next_draw_date'])}" if nm_meta else ""
+        fourd_col = (f'<div class="movehead">4D next move{nxt}</div>'
+                     f'<div class="movesub">TOTO numbers from the last three 4D draws ({src}) · 6 + additional (dashed)</div>'
+                     + fourd_inspired_cards(r4, marks, one=True))
+    else:
+        fourd_col = ('<div class="movehead">4D next move</div><div class="movesub">'
+                     f'{html.escape(r4.get("reason", "No 4D results yet."))}</div>')
+    st.markdown(f'<div class="stronggrid"><div>{toto_col}</div><div>{fourd_col}</div></div>', unsafe_allow_html=True)
+
+
+# ============================================================================ Results page
+def results_page():
+    """Latest TOTO and 4D results and the recent draws of both games."""
+    st.markdown("## 📋 Results")
+    toto_res, fourd = q_toto_results(db_key()), q_fourd(db_key())
+    st.markdown('<div class="h2">Latest results</div>', unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        if len(toto_res):
+            st.markdown(toto_latest_html(toto_res.iloc[0]), unsafe_allow_html=True)
+            st.caption(next_caption("toto"))
+        else:
+            st.info("No TOTO results yet.")
+        st.page_link(PAGES["toto"], label="All TOTO results, predictions & tools →")
+    with c2:
+        if len(fourd):
+            st.markdown(fourd_card_html(fourd.iloc[0], compact=True, title="4D · "), unsafe_allow_html=True)
+            st.caption(next_caption("4d"))
+        else:
+            st.info("No 4D results yet. Tap **Get new results** above (the first download takes about 10 minutes).")
+        st.page_link(PAGES["4d"], label="All 4D results, number check & stats →")
+
+    st.markdown('<div class="h2">Recent draws</div>', unsafe_allow_html=True)
+    t1, t2 = st.tabs(["TOTO", "4D"])
+    with t1:
+        st.dataframe(toto_results_table(toto_res.head(10)).iloc[:, :6], hide_index=True, width="stretch",
+                     column_config=MONEY)
+    with t2:
+        recent = fourd.head(10)
+        st.dataframe(pd.DataFrame({"Date": recent["draw_date"].map(nice), "Draw": recent["draw_number"],
+                                   "1st": recent["first"], "2nd": recent["second"], "3rd": recent["third"]}),
+                     hide_index=True, width="stretch")
+
+    st.markdown('<div class="h2">More</div>', unsafe_allow_html=True)
+    with st.container(horizontal=True, gap="small"):
+        st.page_link(PAGES["toto"], label="TOTO: all results", icon="🎱")
+        st.page_link(PAGES["4d"], label="4D: any draw & stats", icon="🔢")
+        st.page_link(PAGES["data"], label="Data, daily update & log", icon="🗄")
+
+
+# ============================================================================ navigation
+PAGES = {
+    "home": st.Page(home_page, title="Home", icon="🏠", default=True),
+    "results": st.Page(results_page, title="Results", icon="📋", url_path="results"),
+    "toto": st.Page(toto_page, title="TOTO", icon="🎱", url_path="toto"),
+    "4d": st.Page(fourd_page, title="4D", icon="🔢", url_path="4d"),
+    "data": st.Page(data_page, title="Data", icon="🗄", url_path="data"),
+}
+page = st.navigation(list(PAGES.values()), position="hidden")
+with st.container(horizontal=True, gap="small"):
+    for p in PAGES.values():
+        st.page_link(p, label=f"**{p.title}**" if p.title == page.title else p.title, icon=p.icon)
+page.run()

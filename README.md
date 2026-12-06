@@ -58,23 +58,31 @@ JOIN draw_numbers b ON b.draw_id = a.draw_id AND b.number = a.mirror AND a.numbe
 
 ## The app (mobile first)
 
-The app uses the full screen width on phones and desktops. At the top: both games' latest draw, one
-**Get latest results** button for both, and a **TOTO | 4D** switch (`?game=4d` in the URL opens 4D directly).
+Every page starts with the same header: the latest saved TOTO and 4D draw, a green **✓ Up to date** or an orange
+**● New result out** for each game (worked out from the draw days and times in Singapore time), one
+**Get new results & update predictions** button, when results were last checked, and the page menu.
 
-* **TOTO**: your next move, Number guide, **Axis & Mirror** (latest draw with R/A/M, number check, all numbers
-  with metrics + CSV), Add results, History, Model.
-* **4D**: pick any draw → 1st/2nd/3rd, starter and consolation prizes with root/axis/mirror under each number;
-  **Number check** (how often the number, its axis, its mirror and any permutation were drawn), **History**
-  (filter by prize, period, root, digits; CSV), **Stats** (root spread, repeated numbers, back pairs, axis/mirror
-  follow-ups), the **Axis & Mirror chart**.
-* **Database** panel at the bottom: rows per table, ETL log, download `drawsense.db`, rebuild from the CSV files.
+* **Home** (first page): the latest TOTO result (with the Group 1 and Group 2 prizes) and the latest 4D result side by
+  side, your next move with the strong numbers, the 4D-inspired sets, the last 10 draws of each game, and links to
+  the detail pages.
+* **TOTO** (`/toto`): Next move, **All results** (every draw with prizes, filter by year or numbers, CSV),
+  Number guide, Axis & Mirror, Add results, Past matches, Model.
+* **4D** (`/4d`): pick any draw → 1st/2nd/3rd, starter and consolation prizes with root/axis/mirror under each number;
+  Number check, History, Stats, the Axis & Mirror chart.
+* **Data** (`/data`): the daily auto-update switch, a Windows Task Scheduler command, the update log, the database
+  tables, download `drawsense.db`, rebuild from the CSV files.
+
+**Daily update:** with *Get new results automatically when I open the app* on (the default, on the Data page),
+opening the app when a draw's result should be online (TOTO Mon/Thu from 10pm, 4D Wed/Sat/Sun from 7pm, Singapore time)
+but is not saved yet runs the update by itself: new results, database, model, next move. If Singapore Pools has not
+published the result yet, it tries again after 30 minutes. The setting is saved in `artifacts/ui_settings.json`.
 
 ## Your next move, prize value and Get latest results
 
 * **Your next move** is shown first. It is saved in `artifacts/next_move.csv` (+ `.json`) whenever the model is
   updated, so the app shows it instantly instead of recomputing on every visit. It is rebuilt only when
   `toto_results.csv` has a draw the saved move does not know yet.
-* **Get latest results** (top of the app, or `uv run toto-ml etl`) runs `toto_scraper.py` and `fourd_scraper.py`
+* **Get new results** (top of every page, or `uv run toto-ml etl`) runs `toto_scraper.py` and `fourd_scraper.py`
   (only draws after the last one saved), stores both games in `drawsense.db`, adds TOTO draws to `toto_results.csv`, replaces any hand-typed row with the official one, updates the
   full-history model and saves the new next move.
 * **Prize value**: Groups 1-4 split their prize among all winners. Using the official prize data in

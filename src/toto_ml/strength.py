@@ -7,7 +7,8 @@ numbers (1 = best), so they can be added fairly:
 
 * own     - the strength from the set's own source: its 4D weight for 4D-inspired sets, its model rank
             for history-model sets.
-* agree   - 1 when the number is in both the 4D pool of 18 and the model's set numbers, else 0.
+* agree   - 1 when the number is in both the 4D pool of 18 and the model's set numbers, else 0. Used only for the
+            combined ``top``; the TOTO and 4D strong numbers are each picked on their own source (agree = 0).
 * recent  - how often it was drawn in the last 20 TOTO draws (ties: drawn more recently).
 * link    - 1 when it is the axis or mirror of a number in the last TOTO draw, else 0.
 
@@ -84,32 +85,40 @@ def mark_final(draws: pd.DataFrame, fourd_result: dict | None, model_sets: list[
     """Strong numbers for the 4D-inspired sets and the history-model sets shown in the final result.
 
     ``fourd_result`` is ``fourd_inspired.predict`` output; ``model_ranks`` maps number -> model rank (1 = best).
-    Returns ``{"fourd": [...], "model": [...], "top": [...], "tips": {n: text}, "strength": {n: value}}``.
+    Returns ``{"fourd": [...], "model": [...], "top": [...], "top_model": [...], "top_fourd": [...],
+    "tips": {(source, n): text}, "strength": {(source, n): value}}``.
     """
     fourd_ok = bool(fourd_result and fourd_result.get("ok"))
     fourd_w = {int(n): float(v) for n, v in fourd_result["scores"].items()} if fourd_ok else {}
     fourd_pool = {int(p["number"]) for p in fourd_result["pool"]} if fourd_ok else set()
     model_numbers = {int(n) for s in (model_sets or []) for n in s}
     shared = shared_signals(draws, fourd_pool, model_numbers)
+    alone = shared.assign(agree=0.0)  # each source on its own: no bonus for numbers the other source also picks
     out = {"fourd": [], "model": [], "tips": {}, "strength": {}}
+    both: dict[int, float] = {}
     if fourd_ok:
-        st4 = strength(fourd_w, shared)
+        st4 = strength(fourd_w, alone)
         out["fourd"] = [pick_strong(s["numbers"], st4) for s in fourd_result["sets"]]
+        st4_both = strength(fourd_w, shared)
         for s in fourd_result["sets"]:
             for n in s["numbers"]:
                 out["tips"][("fourd", n)] = reason(n, shared, f"4D weight {fourd_w.get(n, 0):.2f}")
                 out["strength"][("fourd", n)] = st4[n]
+                both[n] = max(both.get(n, 0.0), st4_both[n])
     if model_sets and model_ranks:
-        stm = strength({n: -model_ranks.get(n, 50) for n in NUMBERS}, shared)
+        own_m = {n: -model_ranks.get(n, 50) for n in NUMBERS}
+        stm = strength(own_m, alone)
         out["model"] = [pick_strong(s, stm) for s in model_sets]
+        stm_both = strength(own_m, shared)
         for s in model_sets:
             for n in s:
                 out["tips"][("model", int(n))] = reason(int(n), shared, f"model rank {model_ranks.get(int(n), '-')}")
                 out["strength"][("model", int(n))] = stm[int(n)]
-    best: dict[int, float] = {}
-    for (_, n), v in out["strength"].items():
-        best[n] = max(best.get(n, 0.0), v)
-    out["top"] = sorted(best, key=lambda n: (-best[n], n))[:N_STRONG]
+                both[int(n)] = max(both.get(int(n), 0.0), stm_both[int(n)])
+    out["top"] = sorted(both, key=lambda n: (-both[n], n))[:N_STRONG]  # combined view, agreement counts
+    for src in ("model", "fourd"):  # strongest 3 of each source on its own (TOTO model sets / 4D-inspired sets)
+        own = {n: v for (s, n), v in out["strength"].items() if s == src}
+        out[f"top_{src}"] = sorted(own, key=lambda n: (-own[n], n))[:N_STRONG]
     return out
 
 
