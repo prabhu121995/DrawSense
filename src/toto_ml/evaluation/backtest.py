@@ -112,8 +112,88 @@ def _actual(fs: FeatureSet, states: np.ndarray) -> np.ndarray:
     return _matrix(df["target"].to_numpy(dtype=np.int8), len(states))
 
 
+def _lib_versions() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+    out = []
+    for pkg in ("scikit-learn", "xgboost", "lightgbm", "catboost", "numpy"):
+        try:
+            out.append(f"{pkg}={version(pkg)}")
+        except PackageNotFoundError:
+            pass
+    return ",".join(out)
+
+
+class _WalkForwardCache:
+    """Disk cache of walk-forward block scores.
+
+    Draws are only ever appended, and a walk-forward fit at ``origin`` uses only draws before
+    ``origin`` (its block's features use only draws before the block end). So once a block has been
+    scored it never changes: a later full benchmark only fits the new origins plus the final and
+    production models. The key covers everything that could change the scores: the draws up to the
+    block end, the resolved config, the feature names, model, params, seed, thread count and library
+    versions. Entries not used by the current run are deleted at the end (``prune``).
+    """
+
+    def __init__(self, cache_dir, draws: pd.DataFrame, cfg: dict, fnames: list[str]):
+        import hashlib
+        from pathlib import Path
+        from ..models.registry import N_JOBS
+        self.dir = Path(cache_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        cols = ["n1", "n2", "n3", "n4", "n5", "n6", "additional"]
+        d = draws.reset_index(drop=True)
+        self._rows = np.column_stack([pd.to_datetime(d["draw_date"]).to_numpy().astype("int64"),
+                                      d[cols].to_numpy(dtype=np.int64)])
+        self._base = f"{config_hash(cfg)}|{','.join(fnames)}|{N_JOBS}|{_lib_versions()}"
+        self._hashlib = hashlib
+        self.used: set[str] = set()
+        self.hits = self.misses = 0
+
+    def _path(self, name: str, params: dict, origin: int, end: int):
+        h = self._hashlib.sha1()
+        h.update(f"{self._base}|{name}|{sorted(params.items())}|{origin}|{end}".encode())
+        h.update(np.ascontiguousarray(self._rows[:end]).tobytes())
+        key = f"{name}-{origin}-{end}-{h.hexdigest()[:20]}.npy"
+        self.used.add(key)
+        return self.dir / key
+
+    def get(self, name, params, origin, end):
+        p = self._path(name, params, origin, end)
+        try:
+            out = np.load(p)
+            self.hits += 1
+            return out
+        except (OSError, ValueError):
+            self.misses += 1
+            return None
+
+    def put(self, name, params, origin, end, scores: np.ndarray) -> None:
+        p = self._path(name, params, origin, end)
+        tmp = p.with_name(p.stem + ".tmp.npy")
+        try:
+            np.save(tmp, np.asarray(scores, dtype=np.float64))
+            tmp.replace(p)
+        except OSError:
+            pass
+
+    def prune(self) -> None:
+        for f in self.dir.glob("*.npy"):
+            if f.name not in self.used:
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+
+
 def run_experiment(draws: pd.DataFrame, cfg: dict, models: list[str] | None = None,
-                   progress: ProgressFn | None = None) -> ExperimentResult:
+                   progress: ProgressFn | None = None, cache_dir=None,
+                   compute_importance_: bool | None = None) -> ExperimentResult:
+    """Train and evaluate every model.
+
+    cache_dir: optional folder for walk-forward results; repeated benchmarks then only fit what the new
+    draws change (identical results, much faster). compute_importance_: SHAP feature importance (slow;
+    default from ``evaluation.compute_importance`` in the config, off when missing).
+    """
     t0 = time.time()
     progress = progress or (lambda f, m: None)
     seed = int(cfg["seed"])
@@ -145,6 +225,7 @@ def run_experiment(draws: pd.DataFrame, cfg: dict, models: list[str] | None = No
                 tuning[name] = tune_model(name, dev_rows, fnames, cfg)
                 overrides[name] = tuning[name]["best_params"]
 
+    cache = _WalkForwardCache(cache_dir, draws, cfg, fnames) if cache_dir else None
     outputs: dict[str, ModelOutput] = {}
     n_models = len(models)
     for mi, name in enumerate(models):
@@ -155,12 +236,20 @@ def run_experiment(draws: pd.DataFrame, cfg: dict, models: list[str] | None = No
         val_scores = []
         origins = list(range(split.val_start, split.test_start, k))
         for oi, origin in enumerate(origins):
-            block = np.arange(origin, min(origin + k, split.test_start))
+            end = min(origin + k, split.test_start)
+            block = np.arange(origin, end)
             sc = make_scorer(name, cfg, fnames, overrides.get(name))
-            if sc.needs_fit:
-                train = frame[(frame["t"] >= split.min_history) & (frame["t"] < origin)]
-                sc.fit(train)
-            val_scores.append(sc.score(fs.rows_for_states(block)))
+            cached = cache.get(name, sc.params, origin, end) if (cache and sc.needs_fit) else None
+            if cached is not None:
+                val_scores.append(cached)
+            else:
+                if sc.needs_fit:
+                    train = frame[(frame["t"] >= split.min_history) & (frame["t"] < origin)]
+                    sc.fit(train)
+                block_scores = sc.score(fs.rows_for_states(block))
+                if cache and sc.needs_fit:
+                    cache.put(name, sc.params, origin, end, block_scores)
+                val_scores.append(block_scores)
             progress(base + 0.80 / n_models * 0.8 * (oi + 1) / len(origins),
                      f"{name}: walk-forward origin {oi + 1}/{len(origins)}")
         val_scores = np.concatenate(val_scores)
@@ -276,9 +365,17 @@ def run_experiment(draws: pd.DataFrame, cfg: dict, models: list[str] | None = No
         "No model shows statistically significant out-of-sample improvement over random selection. "
         "This is the expected result for a fair, independent lottery.")
 
-    # ---------- feature importance (SHAP for tree models) ----------
-    progress(0.95, "Computing SHAP feature importance")
-    importance = compute_importance(outputs, test_rows, fnames, seed)
+    if cache:
+        cache.prune()
+        log.info("Walk-forward cache: %d reused, %d fitted", cache.hits, cache.misses)
+
+    # ---------- feature importance (SHAP for tree models; slow, not used by the app) ----------
+    if compute_importance_ is None:
+        compute_importance_ = bool(cfg.get("evaluation", {}).get("compute_importance", False))
+    importance = {}
+    if compute_importance_:
+        progress(0.95, "Computing SHAP feature importance")
+        importance = compute_importance(outputs, test_rows, fnames, seed)
 
     for name in leaderboard:
         leaderboard[name].sort(key=lambda r: -r["hits@10"])

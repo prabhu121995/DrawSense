@@ -29,6 +29,7 @@ evaluation:
   n_random_simulations: 2000  # repeated random rankings over exactly the same test draws
   n_bootstrap: 2000
   alpha: 0.05
+  compute_importance: false   # SHAP feature importance: slow and not used by the app
 
 ensemble:
   members: [xgboost, random_forest]   # the live model: rank-average of XGBoost and Random Forest

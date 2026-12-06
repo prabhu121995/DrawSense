@@ -104,7 +104,12 @@ def start(path: Path | None = None) -> bool:
     _progress_path(path).unlink(missing_ok=True)
     _write(path, state="running", started_at=_now(), finished_at=None, progress=0.0,
            step="Starting", detail="", error=None, result=None, step_t=_now())
+    from .models.registry import N_JOBS
     env = {**os.environ, "TOTO_RETRAIN_STATUS": str(path), "PYTHONUNBUFFERED": "1"}
+    # Cap every thread pool (OpenMP, BLAS) at the CPUs really available, so the libraries don't each
+    # start one thread per host core on a small server. Explicit settings in the environment win.
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        env.setdefault(var, str(N_JOBS))
     env.pop("MPLBACKEND", None)  # a backend inherited from the app would stop the notebook saving its charts
     flags = 0
     if os.name == "nt":  # keep running even if the Streamlit process is stopped

@@ -21,7 +21,34 @@ from sklearn.preprocessing import StandardScaler
 
 log = logging.getLogger(__name__)
 
-N_JOBS = int(os.environ.get("TOTO_ML_N_JOBS", max(1, (os.cpu_count() or 2) - 1)))
+def effective_cpus() -> int:
+    """CPUs this process may really use: os.cpu_count() reports the host's cores even inside a
+    container or a small VM, where the CPU quota (cgroup) may be 1-2 cores. Starting one thread per
+    host core there makes XGBoost/LightGBM/Random Forest threads fight over the quota, which turns
+    minutes into hours."""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except AttributeError:  # Windows / macOS
+        n = os.cpu_count() or 1
+    quota = None
+    try:  # cgroup v2: "max 100000" or "200000 100000"
+        q, p = open("/sys/fs/cgroup/cpu.max").read().split()[:2]
+        if q != "max":
+            quota = int(q) / int(p)
+    except (OSError, ValueError):
+        try:  # cgroup v1
+            q = int(open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read())
+            p = int(open("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read())
+            if q > 0 and p > 0:
+                quota = q / p
+        except (OSError, ValueError):
+            pass
+    if quota:
+        n = min(n, max(1, int(quota + 0.5)))
+    return max(1, n)
+
+
+N_JOBS = int(os.environ.get("TOTO_ML_N_JOBS", max(1, effective_cpus() - 1)))
 
 MODEL_ORDER = ["random", "frequency", "ewm", "logistic_regression", "random_forest", "extra_trees",
                "xgboost", "lightgbm", "catboost", "mlp", "ensemble"]

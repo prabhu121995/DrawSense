@@ -112,3 +112,23 @@ def test_synthetic_data_shows_no_significant_edge(synth_draws, fast_cfg):
     res = run_experiment(synth_draws, fast_cfg, ["random", "frequency", "ewm"])
     for name, e in res.significance["models"].items():
         assert e["p_hits10_holm"] > 0.001  # nothing can be extremely significant on fair random data
+
+
+def test_walk_forward_cache_reuses_fits_and_keeps_results(synth_draws, fast_cfg, tmp_path, monkeypatch):
+    import numpy as np
+    from toto_ml.models import registry
+
+    models = ["random", "frequency", "logistic_regression", "lightgbm"]
+    ref = run_experiment(synth_draws, fast_cfg, models)
+    run_experiment(synth_draws.iloc[:-3], fast_cfg, models, cache_dir=tmp_path)  # earlier history fills the cache
+
+    fits = []
+    orig = registry.SklearnScorer.fit
+    monkeypatch.setattr(registry.SklearnScorer, "fit", lambda self, df: (fits.append(self.name), orig(self, df))[1])
+    res = run_experiment(synth_draws, fast_cfg, models, cache_dir=tmp_path)
+    full = len(range(res.split.val_start, res.split.test_start, 25)) + 2  # walk-forward + final + production
+    assert 0 < fits.count("lightgbm") < full, "cached walk-forward blocks should not be refitted"
+    for m in ref.outputs:
+        np.testing.assert_allclose(res.outputs[m].val_scores, ref.outputs[m].val_scores, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(res.outputs[m].test_scores, ref.outputs[m].test_scores, rtol=0, atol=1e-12)
+    assert res.importance == {}  # SHAP is off unless asked for
