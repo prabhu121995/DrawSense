@@ -6,6 +6,7 @@ Run:  uv run streamlit run app.py      (opens http://localhost:8501)
 * Home                - latest TOTO and 4D results, your next move, recent draws, links to the detail pages
 * TOTO  (/toto)       - all results, your next move, number guide, Axis & Mirror, add results, history, model
 * 4D    (/4d)         - any draw with Axis & Mirror metrics, number check, history filters, stats, the chart
+* My numbers (/my-numbers) - type numbers like 817, 230 -> 6 + 1 TOTO numbers the 4D way, 2 green + 1 gold strong
 * Data  (/data)       - daily auto-update setting, what is stored in drawsense.db, ETL log, download
 """
 from __future__ import annotations
@@ -511,7 +512,7 @@ def model_cards_html(df: pd.DataFrame, marks: dict, one: bool = False, meta: dic
     return f'<div class="sets{" one" if one else ""}">{"".join(cards)}</div>'
 
 
-@st.cache_data(show_spinner="Reading the last three 4D draws…")
+@st.cache_data(show_spinner="Reading the 4D draws of the last 30 days…")
 def cached_fourd_inspired(draws_key: tuple, fourd_mtime: float, _draws) -> dict:  # keys change on new draws
     return fourd_inspired.predict(_draws)
 
@@ -605,14 +606,15 @@ def fourd_inspired_cards(r: dict, marks: dict, one: bool = False) -> str:
 
 
 def show_fourd_inspired(draws: pd.DataFrame, r: dict, marks: dict | None = None):
-    """Third source: sets from the last three 4D draws. Separate from the two models above."""
+    """Third source: sets from the 4D draws of the last 30 days. Separate from the two models above."""
     marks = marks or {}
     st.subheader("4D-inspired sets")
     if not r.get("ok"):
         st.info(r.get("reason", "No 4D results yet. Tap **Get new results** at the top first."))
         return
-    src = " · ".join(f"{nice(x['draw_date'])} ({x['first']}, {x['second']}, {x['third']})" for x in r["based_on_4d"])
-    st.markdown(f"From the last three 4D draws: {src}")
+    used = r["based_on_4d"]
+    st.markdown(f"From the **{len(used)} 4D draws of the last {fourd_inspired.DAYS} days**: "
+                f"{nice(used[0]['draw_date'])} to {nice(used[-1]['draw_date'])}")
     st.markdown(fourd_inspired_cards(r, marks), unsafe_allow_html=True)
 
     b = r["backtest"]
@@ -628,7 +630,7 @@ def show_fourd_inspired(draws: pd.DataFrame, r: dict, marks: dict | None = None)
         c3.metric("Pool had 3+ winners", f"{b['pool_3plus'] * 100:.0f}% of draws",
                   f"random: {b['pool_3plus_expected'] * 100:.0f}%", delta_color="off",
                   help="Share of past draws where the 18-number pool held at least 3 winning numbers.")
-        st.caption(f"Checked on **{b['n_draws']} past TOTO draws**, each using only the three 4D draws before it. "
+        st.caption(f"Checked on **{b['n_draws']} past TOTO draws**, each using only the 4D draws of the 30 days before it. "
                    "Compare each figure with what random numbers score: a method that really uses 4D to "
                    "predict TOTO would beat random by a clear margin.")
     path = db.FOURD_PATH
@@ -650,12 +652,12 @@ def show_fourd_inspired(draws: pd.DataFrame, r: dict, marks: dict | None = None)
             "are the **TOTO strong numbers**; the 4D table lists the ★ numbers of every 4D-inspired set.")
     with st.expander("How the 4D-inspired numbers are found"):
         st.markdown(
-            "1. Every 4D number from the last three draws (1st, 2nd, 3rd, 10 Starter, 10 Consolation) is split "
+            "1. Every 4D number from the draws of the last 30 days (1st, 2nd, 3rd, 10 Starter, 10 Consolation) is split "
             "into front and back pairs: 8064 → 80, 64.\n"
             "2. Each pair counts as itself, as its **axis** number (0↔5 1↔6 2↔7 3↔8 4↔9: 64 → 19) and as its "
             "**mirror** (reversed: 64 → 46). Only 1–49 is kept.\n"
-            "3. Weights: the pair itself 1, axis or mirror ½; 1st/2nd/3rd prize ×2; newest 4D draw ×1, then ×0.85 "
-            "and ×0.7.\n"
+            "3. Weights: the pair itself 1, axis or mirror ½; 1st/2nd/3rd prize ×2; newest 4D draw ×1, falling evenly "
+            "with age to ×0.7 for a draw 30 days older.\n"
             "4. The 18 heaviest numbers are the pool; sets are ranks 1–6, 7–12 and 13–18.")
         st.dataframe(pd.DataFrame(r["pool"]), hide_index=True, width="stretch")
         if b["n_draws"]:
@@ -1128,10 +1130,11 @@ def home_page():
         toto_col = ('<div class="movehead">TOTO next move</div><div class="movesub">No model yet: open TOTO → '
                     'Model and run the full benchmark once.</div>')
     if r4.get("ok"):
-        src = ", ".join(f"{pd.Timestamp(x['draw_date']):%d %b}" for x in r4["based_on_4d"])
+        used = r4["based_on_4d"]
+        src = f"{len(used)} draws, {pd.Timestamp(used[0]['draw_date']):%d %b} – {pd.Timestamp(used[-1]['draw_date']):%d %b}"
         nxt = f" · {nice(nm_meta['next_draw_date'])}" if nm_meta else ""
         fourd_col = (f'<div class="movehead">4D next move{nxt}</div>'
-                     f'<div class="movesub">TOTO numbers from the last three 4D draws ({src}) · 6 + additional (dashed)</div>'
+                     f'<div class="movesub">TOTO numbers from the 4D draws of the last 30 days ({src}) · 6 + additional (dashed)</div>'
                      + fourd_inspired_cards(r4, marks, one=True))
     else:
         fourd_col = ('<div class="movehead">4D next move</div><div class="movesub">'
@@ -1179,12 +1182,61 @@ def results_page():
         st.page_link(PAGES["data"], label="Data, daily update & log", icon="🗄")
 
 
+# ============================================================================ My numbers page
+def my_numbers_page():
+    st.markdown("## 🧮 My numbers")
+    st.caption("Type your own numbers, separated by commas. Each one is worked out like a 4D number "
+               "(817 → 0817 → pairs 08 and 17, plus their axis and mirror) and turned into 6 TOTO numbers + 1 "
+               "additional.")
+    text = st.text_input("Your numbers", key="my_nums", placeholder="e.g. 817, 230, 4519")
+    values, bad = fourd_inspired.parse_values(text)
+    if bad:
+        st.warning("Skipped (use 1 to 4 digits each): " + ", ".join(bad))
+    if not values:
+        return
+    draws = load_store()
+    r = strength.my_numbers(draws, values)
+    green, gold = r["green"], r["gold"]
+    tips = r["tips"]
+    st.markdown(
+        f'<div class="card"><div class="cardhead"><span class="rank">6 + 1</span>'
+        f'<span class="tag">From {len(values)} number{"s" if len(values) != 1 else ""}</span></div>'
+        f'<div>{balls(r["numbers"], strong=r["strong"], tips=tips, pad=True, best=green)}'
+        f'{plus_additional(r["additional"])}</div>'
+        f'<div class="setmeta">Green: {" · ".join(f"{n:02d}" for n in green)} &nbsp; '
+        f'Gold: {" · ".join(f"{n:02d}" for n in gold)}</div></div>', unsafe_allow_html=True)
+    st.markdown('<div class="strongnote">Of the 6, the 2 strongest blink green and the next one is gold. Strength '
+                'is the weight from your numbers (40%), times drawn in the last 20 TOTO draws (20%) and being the '
+                'axis or mirror of the last TOTO draw (10%). Hover over a ball for the reason.</div>',
+                unsafe_allow_html=True)
+    if r["from_input"] < 7:
+        st.info(f"Your numbers give only {r['from_input']} TOTO numbers (1–49); the rest are the strongest TOTO "
+                "numbers by recent form. Add more numbers for a fuller result.")
+    rows = []
+    for v in values:
+        for p_ in (v[:2], v[2:]):
+            m = metrics(p_, 2)
+            rows.append({"Number": v, "Pair": p_, "Axis": m["axis"], "Mirror": m["mirror"]})
+    w, stg = r["weights"], r["strength"]
+    top = sorted((n for n in w if w[n] > 0), key=lambda n: (-w[n], -stg[n], n))
+    with st.expander("How it was worked out"):
+        st.markdown("Pair itself counts 1, its axis and mirror ½ each; only 1–49 are kept. The 6 heaviest are "
+                    "the set and the 7th is the additional (equal weights: the stronger TOTO number first).")
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.dataframe(pd.DataFrame({"Number": [f"{n:02d}" for n in top], "Weight": [w[n] for n in top],
+                                   "Strength": [round(stg[n] * 100) for n in top]}),
+                     hide_index=True, width="stretch",
+                     column_config={"Strength": st.column_config.ProgressColumn(
+                         "Strength", min_value=0, max_value=100, format="%d")})
+
+
 # ============================================================================ navigation
 PAGES = {
     "home": st.Page(home_page, title="Home", icon="🏠", default=True),
     "results": st.Page(results_page, title="Results", icon="📋", url_path="results"),
     "toto": st.Page(toto_page, title="TOTO", icon="🎱", url_path="toto"),
     "4d": st.Page(fourd_page, title="4D", icon="🔢", url_path="4d"),
+    "mine": st.Page(my_numbers_page, title="My numbers", icon="🧮", url_path="my-numbers"),
     "data": st.Page(data_page, title="Data", icon="🗄", url_path="data"),
 }
 page = st.navigation(list(PAGES.values()), position="hidden")

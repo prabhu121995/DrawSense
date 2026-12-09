@@ -7,7 +7,7 @@
     toto-ml etl                                    get the latest TOTO + 4D results, save both to drawsense.db,
                                                    update the TOTO model + next move
     toto-ml db                                     rebuild drawsense.db from toto_results.csv + fourd_results.csv
-    toto-ml fourd-sets                             4D-inspired TOTO sets from the last three 4D draws + backtest
+    toto-ml fourd-sets                             4D-inspired TOTO sets from the last 30 days of 4D draws + backtest
 
 Training is done in notebook.ipynb.
 """

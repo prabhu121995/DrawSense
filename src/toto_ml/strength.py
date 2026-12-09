@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .fourd_inspired import N_FOURD, _dates, build_sets, rank, score_numbers, window_before
+from .fourd_inspired import N_FOURD, _dates, build_sets, rank, score_numbers, score_values, window_before
 from .metrics import axis, mirror
 from .prediction.predict import number_history_stats
 
@@ -133,6 +133,25 @@ def mark_final(draws: pd.DataFrame, fourd_result: dict | None, model_sets: list[
     return out
 
 
+def my_numbers(draws: pd.DataFrame, values: list[str]) -> dict:
+    """6 + 1 TOTO numbers from numbers the user typed in, worked out like the 4D-inspired sets.
+
+    ``values`` are 4-digit strings (``fourd_inspired.parse_values``). The 6 heaviest numbers are the set and the
+    7th is the additional; equal weights (also numbers not found at all) go to the stronger TOTO number. Of the
+    6, the 2 strongest are ``green`` and the next one ``gold``.
+    """
+    w = score_values(values)
+    shared = shared_signals(draws, set(), set())
+    st = strength(w, shared)
+    order = sorted(NUMBERS, key=lambda n: (-w[n], -st[n], n))
+    six = sorted(order[:6])
+    strong = sorted(six, key=lambda n: (-st[n], n))[:N_STRONG]
+    return {"numbers": six, "additional": order[6], "green": strong[:N_GREEN], "gold": strong[N_GREEN:],
+            "strong": strong, "from_input": sum(1 for n in order[:7] if w[n] > 0),
+            "weights": w, "strength": st,
+            "tips": {n: reason(n, shared, f"weight {w[n]:.2f}") for n in order[:7]}}
+
+
 def backtest(draws: pd.DataFrame, fourd: pd.DataFrame, window: int = WINDOW) -> dict:
     """Walk-forward check of the strong 3 in each 4D-inspired set, using only what was known before each draw.
 
@@ -162,4 +181,4 @@ def backtest(draws: pd.DataFrame, fourd: pd.DataFrame, window: int = WINDOW) -> 
             "strong_hits_expected": N_STRONG * 6 / 49, "table": df}
 
 
-__all__ = ["mark_final", "backtest", "pick_strong", "strength", "shared_signals", "linked_numbers"]
+__all__ = ["mark_final", "my_numbers", "backtest", "pick_strong", "strength", "shared_signals", "linked_numbers"]

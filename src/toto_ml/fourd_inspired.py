@@ -1,21 +1,21 @@
-"""4D-inspired TOTO sets: numbers taken from the last three Singapore 4D draws.
+"""4D-inspired TOTO sets: numbers taken from the Singapore 4D draws of the last 30 days.
 
 A third source next to the Validated model and the Full-history model. It does not use or change them.
 
 How the numbers are found (the method from the client's Gemini notes and the Axis & Mirror charts):
 
-1. Take the last three 4D draws before the TOTO draw: all 23 numbers each (1st, 2nd, 3rd, 10 starter,
-   10 consolation).
+1. Take every 4D draw of the 30 days before the TOTO draw (about 13 draws): all 23 numbers each (1st, 2nd,
+   3rd, 10 starter, 10 consolation).
 2. Split every 4D number into its front and back pairs: 8064 -> 80, 64.
 3. Each pair counts as itself, as its axis number (0<->5, 1<->6, 2<->7, 3<->8, 4<->9: 64 -> 19) and as its
    mirror number (reversed: 64 -> 46). Only results in 1-49 are kept.
 4. Every hit adds a weight: pair itself 1.0, axis or mirror 0.5; 1st/2nd/3rd prize x2; the newest 4D draw
-   x1.0, the one before x0.85, the oldest x0.7.
+   x1.0, falling evenly with age to x0.7 for a draw 30 days older.
 5. Numbers are ranked by total weight (ties: smaller number first). The top 18 are the pool; sets are
    ranks 1-6, 7-12 and 13-18.
 
 Every result also comes with a walk-forward backtest on the saved history: for each past TOTO draw the
-sets are rebuilt from the three 4D draws before it and compared with what random numbers would score.
+sets are rebuilt from the 4D draws of the 30 days before it and compared with what random numbers would score.
 """
 from __future__ import annotations
 
@@ -26,10 +26,11 @@ import pandas as pd
 from .db import FOURD_COLS, read_fourd_csv
 from .metrics import axis, mirror
 
-N_FOURD = 3
+DAYS = 30     # 4D draws of the last 30 days are used
+N_FOURD = 3   # fewest 4D draws needed in that window
 POOL = 18
 SET_SIZE = 6
-RECENCY = (1.0, 0.85, 0.7)  # newest first
+RECENCY = (1.0, 0.7)  # weight of the newest 4D draw, and of one DAYS older (linear in between)
 TOP_PRIZES = {"first", "second", "third"}
 TOP_WEIGHT = 2.0
 VARIANT_WEIGHT = {"pair": 1.0, "axis": 0.5, "mirror": 0.5}
@@ -51,19 +52,43 @@ def load_fourd(csv_path=None) -> pd.DataFrame:
 def score_numbers(fourd_rows: pd.DataFrame) -> dict[int, float]:
     """Weight of every TOTO number 1-49 found in these 4D draws (rows oldest first)."""
     scores = {n: 0.0 for n in range(1, 50)}
-    rows = list(fourd_rows.itertuples(index=False))[::-1]  # newest first
-    for age, r in enumerate(rows):
-        rec = RECENCY[age] if age < len(RECENCY) else RECENCY[-1]
+    when = _dates(fourd_rows["when"] if "when" in fourd_rows else fourd_rows["draw_date"])
+    age = ((when.max() - when).dt.days / DAYS).clip(0, 1).fillna(0).tolist()
+    for a, r in zip(age, fourd_rows.itertuples(index=False)):
+        rec = RECENCY[0] + (RECENCY[1] - RECENCY[0]) * a
         for c in FOURD_COLS:
             v = str(getattr(r, c, "") or "").strip()
             if len(v) != 4 or not v.isdigit():
                 continue
-            w = rec * (TOP_WEIGHT if c in TOP_PRIZES else 1.0)
-            for p in (v[:2], v[2:]):
-                for kind, q in (("pair", p), ("axis", axis(p)), ("mirror", mirror(p))):
-                    n = int(q)
-                    if 1 <= n <= 49:
-                        scores[n] += w * VARIANT_WEIGHT[kind]
+            add_value(scores, v, rec * (TOP_WEIGHT if c in TOP_PRIZES else 1.0))
+    return scores
+
+
+def add_value(scores: dict[int, float], v: str, w: float = 1.0) -> None:
+    """Add one 4-digit number: its front and back pairs, each as itself, its axis and its mirror."""
+    for p in (v[:2], v[2:]):
+        for kind, q in (("pair", p), ("axis", axis(p)), ("mirror", mirror(p))):
+            n = int(q)
+            if 1 <= n <= 49:
+                scores[n] += w * VARIANT_WEIGHT[kind]
+
+
+def parse_values(text: str) -> tuple[list[str], list[str]]:
+    """Numbers typed as ``817, 230`` -> (["0817", "0230"], bad tokens). Up to 4 digits, padded like 4D."""
+    good, bad = [], []
+    for t in text.replace(";", ",").replace(" ", ",").split(","):
+        t = t.strip()
+        if not t:
+            continue
+        (good if t.isdigit() and len(t) <= 4 else bad).append(t.zfill(4) if t.isdigit() and len(t) <= 4 else t)
+    return good, bad
+
+
+def score_values(values: list[str]) -> dict[int, float]:
+    """Weight of every TOTO number 1-49 from numbers the user typed in (all weighted the same)."""
+    scores = {n: 0.0 for n in range(1, 50)}
+    for v in values:
+        add_value(scores, v)
     return scores
 
 
@@ -75,10 +100,15 @@ def build_sets(order: list[int], pool: int = POOL) -> list[list[int]]:
     return [sorted(order[i:i + SET_SIZE]) for i in range(0, pool, SET_SIZE)]
 
 
-def window_before(fourd: pd.DataFrame, when, n: int = N_FOURD) -> pd.DataFrame:
-    """The ``n`` 4D draws strictly before ``when`` (or the latest ``n`` when ``when`` is None)."""
-    f = fourd if when is None else fourd[fourd["when"] < pd.Timestamp(when)]
-    return f.tail(n)
+def window_before(fourd: pd.DataFrame, when, days: int = DAYS) -> pd.DataFrame:
+    """The 4D draws of the ``days`` days strictly before ``when`` (or up to the latest 4D draw when None)."""
+    if when is None:
+        f = fourd
+        start = f["when"].max() - pd.Timedelta(days=days - 1) if len(f) else None
+    else:
+        f = fourd[fourd["when"] < pd.Timestamp(when)]
+        start = pd.Timestamp(when) - pd.Timedelta(days=days)
+    return f if start is None else f[f["when"] >= start]
 
 
 def p_at_least(k: int, pool: int, drawn: int = 6, total: int = 49) -> float:
@@ -87,7 +117,7 @@ def p_at_least(k: int, pool: int, drawn: int = 6, total: int = 49) -> float:
 
 
 def backtest(draws: pd.DataFrame, fourd: pd.DataFrame) -> dict:
-    """Walk-forward check over every TOTO draw that has three 4D draws before it."""
+    """Walk-forward check over every TOTO draw that has at least ``N_FOURD`` 4D draws in the 30 days before it."""
     rows = []
     d = draws.assign(when=_dates(draws["draw_date"]))
     for r in d.itertuples(index=False):
@@ -119,7 +149,7 @@ def predict(draws: pd.DataFrame, fourd: pd.DataFrame | None = None) -> dict:
     fourd = load_fourd() if fourd is None else fourd
     win = window_before(fourd, None)
     if len(win) < N_FOURD:
-        return {"ok": False, "reason": f"Needs {N_FOURD} 4D draws; found {len(win)}."}
+        return {"ok": False, "reason": f"Needs {N_FOURD} 4D draws in the last {DAYS} days; found {len(win)}."}
     scores = score_numbers(win)
     order = rank(scores)
     sets = [{"rank": i + 1, "source": SOURCE, "numbers": s,
