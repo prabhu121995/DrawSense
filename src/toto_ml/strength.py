@@ -23,6 +23,7 @@ from .metrics import axis, mirror
 from .prediction.predict import number_history_stats
 
 N_STRONG = 3
+N_GREEN = 2  # of each game's 3 strong numbers, the 2 strongest blink green
 WEIGHTS = {"own": 0.40, "agree": 0.30, "recent": 0.20, "link": 0.10}
 WINDOW = 20
 NUMBERS = range(1, 50)
@@ -128,6 +129,7 @@ def mark_final(draws: pd.DataFrame, fourd_result: dict | None, model_sets: list[
     for src in ("model", "fourd"):  # strongest 3 of each source on its own (TOTO model sets / 4D-inspired sets)
         own = {n: v for (s, n), v in out["strength"].items() if s == src}
         out[f"top_{src}"] = sorted(own, key=lambda n: (-own[n], n))[:N_STRONG]
+        out[f"green_{src}"] = out[f"top_{src}"][:N_GREEN]  # the strongest 2 of the 3 gold: green blink
     return out
 
 
