@@ -13,9 +13,15 @@ from __future__ import annotations
 
 import html
 import json
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from datetime import time as dtime
+from pathlib import Path
+
+# Use the package code in this repo, not the copy installed when the host last built the app: Streamlit Cloud
+# does not reinstall the package on a code-only push, so the installed toto_ml can be older than app.py.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 import pandas as pd
 import streamlit as st
