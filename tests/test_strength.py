@@ -30,6 +30,21 @@ def test_three_strong_per_set_and_agreement_wins():
     assert 6 in m["top"]
 
 
+def test_best_pick_is_three_with_starred_in_both_first():
+    draws = toto_draws([("2026-11-01", [1, 2, 3, 4, 5, 6]), ("2026-11-05", [7, 8, 9, 10, 11, 13])])
+    fourd = {"ok": True, "scores": {n: float(50 - n) for n in range(1, 50)},
+             "pool": [{"number": n} for n in range(1, 19)],
+             "sets": [{"numbers": [1, 2, 3, 4, 5, 6]}, {"numbers": [20, 21, 22, 23, 24, 25]}]}
+    ranks = {n: n for n in range(1, 50)}
+    m = strength.mark_final(draws, fourd, [[1, 2, 3, 40, 41, 42]], ranks)
+    both = {n for s in m["model"] for n in s} & {n for s in m["fourd"] for n in s}
+    assert len(m["best"]) == 3 and m["best_agree"] == len(both & set(m["best"])) >= 1
+    assert set(m["best"][:m["best_agree"]]) <= both                          # agreed numbers come first
+    m = strength.mark_final(draws, fourd, [[40, 41, 42, 43, 44, 45]], ranks)  # no overlap
+    starred = {n for s in m["model"] + m["fourd"] for n in s}
+    assert m["best_agree"] == 0 and len(m["best"]) == 3 and set(m["best"]) <= starred
+
+
 def test_backtest_uses_only_earlier_data():
     f = fourd_frame(["2026-11-01", "2026-11-04", "2026-11-07", "2026-11-11"],
                     [["0102"], ["0304"], ["0506"], ["4748"]])

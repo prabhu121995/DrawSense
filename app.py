@@ -76,6 +76,17 @@ h1,h2,h3{margin-top:.2rem!important}
 .ball.add{background:transparent;color:inherit;border:2px dashed #2a78d6}
 .ball.strong{background:#c98a00;box-shadow:0 0 0 3px rgba(201,138,0,.35);position:relative}
 .ball.strong::after{content:'★';position:absolute;top:-7px;right:-5px;font-size:12px;color:#c98a00}
+/* best pick: ★ in both TOTO and 4D -> light green blinking ring */
+@keyframes bestblink{0%,100%{box-shadow:0 0 0 3px rgba(74,222,128,.95),0 0 10px 2px rgba(74,222,128,.6)}
+  50%{box-shadow:0 0 0 6px rgba(74,222,128,.25),0 0 2px 0 rgba(74,222,128,0)}}
+.ball.best,.sets.one .ball.best{animation:bestblink 1.1s ease-in-out infinite}
+.ball.best{position:relative}
+.ball.best::after{content:'✓';position:absolute;top:-7px;right:-5px;font-size:12px;color:#16a34a;font-weight:900}
+.bestbox{border:2px solid rgba(74,222,128,.75);background:rgba(74,222,128,.12);border-radius:14px;
+  padding:8px 12px;margin:6px 0 8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.bestbox .lbl{color:#16a34a}
+.bestbox .why{font-size:12.5px;opacity:.85;flex-basis:100%}
+@media(prefers-reduced-motion:reduce){.ball.best{animation:none;box-shadow:0 0 0 4px rgba(74,222,128,.9)}}
 .strongnote{font-size:13px;opacity:.85;margin:4px 0 8px}
 .stronggrid{display:grid;grid-template-columns:1fr;gap:10px;margin:6px 0 8px}
 @media(min-width:700px){.stronggrid{grid-template-columns:1fr 1fr}}
@@ -133,13 +144,14 @@ h1,h2,h3{margin-top:.2rem!important}
 
 
 # ============================================================================ helpers
-def balls(nums, cls="", strong=(), tips=None, pad=False):
-    """Number balls; numbers in ``strong`` get the gold strong style, ``tips`` maps number -> hover text."""
+def balls(nums, cls="", strong=(), tips=None, pad=False, best=()):
+    """Number balls; numbers in ``strong`` get the gold strong style, ``best`` the green blink, ``tips`` hover text."""
     tips = tips or {}
     out = []
     for n in nums:
         n = int(n)
         c = f"{cls} strong" if n in strong else cls
+        c = f"{c} best" if n in best else c
         t = html.escape(tips.get(n, ""), quote=True)
         label = f"{n:02d}" if pad else n
         out.append(f'<span class="ball {c}" title="{t}">{label}</span>' if t else f'<span class="ball {c}">{label}</span>')
@@ -493,7 +505,7 @@ def model_cards_html(df: pd.DataFrame, marks: dict, one: bool = False, meta: dic
         cards.append(
             f'<div class="card"><div class="cardhead"><span class="rank">#{int(s["rank"])}</span>'
             f'<span class="tag">{s["model"]}</span></div>'
-            f'<div>{balls(nums, strong=strong_j, tips=tips)}{plus_additional(extra[j])}</div>'
+            f'<div>{balls(nums, strong=strong_j, tips=tips, best=marks.get("best", ()))}{plus_additional(extra[j])}</div>'
             f'<div class="setmeta"><span class="value">+{s["prize_value_pct"]:.0f}% prize value</span> '
             f'{int(s["odd"])} odd / {int(s["even"])} even · sum {int(s["sum"])}{shape}</div></div>')
     return f'<div class="sets{" one" if one else ""}">{"".join(cards)}</div>'
@@ -525,8 +537,19 @@ def show_strong_summary(marks: dict, table: bool = True):
         tip = {n: tips.get((src, n), "") for n in top}
         return (f'<div class="strongbox"><div class="lbl">{title}</div>'
                 f'<div class="strongline">{" · ".join(f"{n:02d}" for n in top)}</div>'
-                f'<div>{balls(top, "strong", tips=tip, pad=True)}</div></div>')
+                f'<div>{balls(top, "strong", tips=tip, pad=True, best=marks.get("best", ()))}</div></div>')
 
+    best = marks.get("best", [])
+    if best:
+        k = int(marks.get("best_agree", 0))
+        why = (f"All {len(best)} are ★ in both a TOTO set and a 4D set." if k == len(best) else
+               f"{k} {'is' if k == 1 else 'are'} ★ in both TOTO and 4D; the rest are the strongest other ★ numbers."
+               if k else "No number is ★ in both TOTO and 4D this time: these are the strongest ★ numbers overall.")
+        tip = {n: tips.get(("model", n)) or tips.get(("fourd", n), "") for n in best}
+        st.markdown(f'<div class="bestbox"><span class="lbl">Best pick</span>'
+                    f'<span>{balls(best, "strong", tips=tip, pad=True, best=best)}</span>'
+                    f'<span class="why">{why} Green blinking balls on the cards below are these numbers. '
+                    f'Not a guarantee: every TOTO number has the same chance.</span></div>', unsafe_allow_html=True)
     boxes = box("model", "TOTO strong numbers") + box("fourd", "4D strong numbers")
     if boxes:
         st.markdown(f'<div class="stronggrid">{boxes}</div>', unsafe_allow_html=True)
@@ -551,12 +574,14 @@ def strong_table(marks: dict):
             for n in strong_set:
                 rows.append({"Source": name, "Number": f"{n:02d}", "In set": f"{set_label} #{j}",
                              "Strength": round(marks["strength"][(src, n)] * 100),
-                             "Top 3": "★" if n in top else "", "Why": tips.get((src, n), "")})
+                             "Top 3": "★" if n in top else "", "Best": "✓" if n in marks.get("best", ()) else "",
+                             "Why": tips.get((src, n), "")})
     if rows:
         df = pd.DataFrame(rows)
         # a number marked in several sets of the same source appears once, with every set it is in
         df = (df.groupby(["Source", "Number"], sort=False)
-                .agg({"In set": ", ".join, "Strength": "first", "Top 3": "first", "Why": "first"}).reset_index())
+                .agg({"In set": ", ".join, "Strength": "first", "Top 3": "first", "Best": "first",
+                      "Why": "first"}).reset_index())
         df["_src"] = df["Source"].map({"TOTO": 0, "4D": 1})
         df = df.sort_values(["_src", "Strength", "Number"], ascending=[True, False, True]).drop(columns="_src")
         st.dataframe(df, hide_index=True, width="stretch", height=(len(df) + 1) * 35 + 3,
@@ -569,7 +594,7 @@ def fourd_inspired_cards(r: dict, marks: dict, one: bool = False) -> str:
     extra = fourd_additionals(r)
     cards = [f'<div class="card"><div class="cardhead"><span class="rank">#{s["rank"]}</span>'
              f'<span class="tag">{fourd_inspired.LABEL}</span></div>'
-             f'<div>{balls(s["numbers"], strong=marks["fourd"][j] if marks.get("fourd") else (), tips=tips)}'
+             f'<div>{balls(s["numbers"], strong=marks["fourd"][j] if marks.get("fourd") else (), tips=tips, best=marks.get("best", ()))}'
              f'{plus_additional(extra[j])}</div>'
              f'<div class="setmeta">{s["odd"]} odd / {s["even"]} even · sum {s["sum"]}</div></div>'
              for j, s in enumerate(r["sets"])]

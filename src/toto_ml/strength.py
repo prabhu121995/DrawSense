@@ -85,7 +85,9 @@ def mark_final(draws: pd.DataFrame, fourd_result: dict | None, model_sets: list[
     """Strong numbers for the 4D-inspired sets and the history-model sets shown in the final result.
 
     ``fourd_result`` is ``fourd_inspired.predict`` output; ``model_ranks`` maps number -> model rank (1 = best).
-    Returns ``{"fourd": [...], "model": [...], "top": [...], "top_model": [...], "top_fourd": [...],
+    ``best`` (3 numbers) puts numbers ★ in both a TOTO set and a 4D set first, then the strongest other ★
+    numbers; ``best_agree`` counts how many of them are ★ in both.
+    Returns ``{"fourd": [...], "model": [...], "top": [...], "best": [...], "top_model": [...], "top_fourd": [...],
     "tips": {(source, n): text}, "strength": {(source, n): value}}``.
     """
     fourd_ok = bool(fourd_result and fourd_result.get("ok"))
@@ -116,6 +118,13 @@ def mark_final(draws: pd.DataFrame, fourd_result: dict | None, model_sets: list[
                 out["strength"][("model", int(n))] = stm[int(n)]
                 both[int(n)] = max(both.get(int(n), 0.0), stm_both[int(n)])
     out["top"] = sorted(both, key=lambda n: (-both[n], n))[:N_STRONG]  # combined view, agreement counts
+    # best picks (always 3 when possible): first the numbers ★ in a TOTO set AND a 4D set, then numbers ★ in
+    # either one, then any number in the sets; strongest first (combined strength) inside each group
+    starred = [{n for s in out[src] for n in s} for src in ("model", "fourd")]
+    in_both = starred[0] & starred[1]
+    groups = (in_both, (starred[0] | starred[1]) - in_both, set(both) - starred[0] - starred[1])
+    out["best"] = [n for g in groups for n in sorted(g, key=lambda n: (-both[n], n))][:N_STRONG]
+    out["best_agree"] = len(in_both & set(out["best"]))  # how many of the best are ★ in both sources
     for src in ("model", "fourd"):  # strongest 3 of each source on its own (TOTO model sets / 4D-inspired sets)
         own = {n: v for (s, n), v in out["strength"].items() if s == src}
         out[f"top_{src}"] = sorted(own, key=lambda n: (-own[n], n))[:N_STRONG]
