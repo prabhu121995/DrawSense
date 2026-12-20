@@ -38,6 +38,8 @@ FOURD_DAYS = {2, 5, 6}  # 4D draws: Wednesday, Saturday, Sunday
 TOTO_DAYS = {0, 3}      # TOTO draws: Monday, Thursday
 SGT = timezone(timedelta(hours=8))                      # Singapore time (no daylight saving)
 RESULTS_OUT = {"toto": dtime(22, 0), "4d": dtime(19, 0)}  # results are online ~30 min after the draw
+HOME_HIDE_TOTO = frozenset({2, 4})   # Home next-move panels: set ranks not shown (display only)
+HOME_HIDE_FOURD = frozenset({2, 3})
 DRAW_TIME = {"toto": "9:30pm", "4d": "6:30pm"}
 SETTINGS_FILE = DEFAULT_ARTIFACT_DIR.parent / "ui_settings.json"
 PRIZE_LABEL = {"1st": "1st Prize", "2nd": "2nd Prize", "3rd": "3rd Prize", "starter": "Starter",
@@ -500,12 +502,16 @@ def plus_additional(n) -> str:
     return f'<span class="plus">+</span>{balls([n], "add")}' if n is not None else ""
 
 
-def model_cards_html(df: pd.DataFrame, marks: dict, one: bool = False, meta: dict | None = None) -> str:
-    """The model's next-move sets as cards (6 numbers + additional); ``one`` = a single column (half-width panel)."""
+def model_cards_html(df: pd.DataFrame, marks: dict, one: bool = False, meta: dict | None = None,
+                     hide: frozenset = frozenset()) -> str:
+    """The model's next-move sets as cards (6 numbers + additional); ``one`` = a single column (half-width panel).
+    Set ranks in ``hide`` are left out of the cards only: they still count for the strong numbers."""
     extra = model_additionals(df, meta)
     cards = []
     tips = {n: t for (src, n), t in marks.get("tips", {}).items() if src == "model"}
     for j, (_, s) in enumerate(df.iterrows()):
+        if int(s["rank"]) in hide:
+            continue
         nums = [s[f"n{i}"] for i in range(1, 7)]
         strong_j = marks["model"][j] if j < len(marks.get("model", [])) else ()
         shape = " · typical shape" if str(s.get("typical_shape")) == "True" else ""
@@ -599,7 +605,7 @@ def strong_table(marks: dict):
                          "Strength", min_value=0, max_value=100, format="%d")})
 
 
-def fourd_inspired_cards(r: dict, marks: dict, one: bool = False) -> str:
+def fourd_inspired_cards(r: dict, marks: dict, one: bool = False, hide: frozenset = frozenset()) -> str:
     tips = {n: t for (src, n), t in marks.get("tips", {}).items() if src == "fourd"}
     extra = fourd_additionals(r)
     cards = [f'<div class="card"><div class="cardhead"><span class="rank">#{s["rank"]}</span>'
@@ -607,7 +613,7 @@ def fourd_inspired_cards(r: dict, marks: dict, one: bool = False) -> str:
              f'<div>{balls(s["numbers"], strong=marks["fourd"][j] if marks.get("fourd") else (), tips=tips, best=marks.get("green_fourd", ()))}'
              f'{plus_additional(extra[j])}</div>'
              f'<div class="setmeta">{s["odd"]} odd / {s["even"]} even · sum {s["sum"]}</div></div>'
-             for j, s in enumerate(r["sets"])]
+             for j, s in enumerate(r["sets"]) if s["rank"] not in hide]
     return f'<div class="sets{" one" if one else ""}">{"".join(cards)}</div>'
 
 
@@ -1131,7 +1137,7 @@ def home_page():
     if nm_df is not None:
         toto_col = (f'<div class="movehead">TOTO next move · {nice(nm_meta["next_draw_date"])}</div>'
                     f'<div class="movesub">From the TOTO model ({nm_meta["based_on"]["n_draws"]} draws) · 6 numbers + additional (dashed)</div>'
-                    + model_cards_html(nm_df, marks, one=True, meta=nm_meta))
+                    + model_cards_html(nm_df, marks, one=True, meta=nm_meta, hide=HOME_HIDE_TOTO))
     else:
         toto_col = ('<div class="movehead">TOTO next move</div><div class="movesub">No model yet: open TOTO → '
                     'Model and run the full benchmark once.</div>')
@@ -1141,7 +1147,7 @@ def home_page():
         nxt = f" · {nice(nm_meta['next_draw_date'])}" if nm_meta else ""
         fourd_col = (f'<div class="movehead">4D next move{nxt}</div>'
                      f'<div class="movesub">TOTO numbers from the 4D draws of the last 30 days ({src}) · 6 + additional (dashed)</div>'
-                     + fourd_inspired_cards(r4, marks, one=True))
+                     + fourd_inspired_cards(r4, marks, one=True, hide=HOME_HIDE_FOURD))
     else:
         fourd_col = ('<div class="movehead">4D next move</div><div class="movesub">'
                      f'{html.escape(r4.get("reason", "No 4D results yet."))}</div>')
