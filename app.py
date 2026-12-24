@@ -488,13 +488,14 @@ def pick_additionals(sets: list[list[int]], order: list[int], avoid: set[int] = 
 def model_additionals(df: pd.DataFrame, meta: dict | None) -> list[int | None]:
     """Model sets: the highest model-ranked number outside the set."""
     order = [int(x["number"]) for x in sorted((meta or {}).get("top_numbers", []), key=lambda x: x["rank"])]
-    return pick_additionals([[int(s[f"n{i}"]) for i in range(1, 7)] for _, s in df.iterrows()], order)
+    return pick_additionals([[int(s[f"n{i}"]) for i in range(1, 7)] for _, s in df.iterrows()], order,
+                            avoid=set((meta or {}).get("avoid", ())))
 
 
 def fourd_additionals(r: dict) -> list[int | None]:
     """4D-inspired sets: the heaviest 4D numbers after the pool of 18 (ranks 19, 20, 21)."""
     order = [int(n) for n, _ in sorted(r.get("scores", {}).items(), key=lambda x: (-x[1], int(x[0])))]
-    pool = {int(n) for x in r["sets"] for n in x["numbers"]}
+    pool = {int(n) for x in r["sets"] for n in x["numbers"]} | set(r.get("avoid", ()))
     return pick_additionals([[int(n) for n in x["numbers"]] for x in r["sets"]], order, avoid=pool)
 
 
@@ -565,6 +566,11 @@ def show_strong_summary(marks: dict, table: bool = True):
                     f'<span>{balls(best, "strong", tips=tip, pad=True, best=best)}</span>'
                     f'<span class="why">{why} Not a guarantee: every TOTO number has the same chance.</span></div>', unsafe_allow_html=True)
     boxes = box("model", "TOTO strong numbers") + box("fourd", "4D strong numbers")
+    rep = sorted(marks.get("repeats", ()))
+    if rep:
+        st.markdown(f'<div class="strongnote">Drawn in the last {strength.REPEAT_DRAWS} TOTO draws, so never '
+                    f'picked: {" · ".join(f"{n:02d}" for n in rep)}. In every set such a number is swapped for '
+                    f'its stronger neighbour (+1 or −1).</div>', unsafe_allow_html=True)
     if boxes:
         st.markdown(f'<div class="stronggrid">{boxes}</div>', unsafe_allow_html=True)
     if table:
@@ -705,7 +711,30 @@ def toto_context(draws: pd.DataFrame):
                   if nm_df is not None else None)
     model_ranks = ({int(x["number"]): int(x["rank"]) for x in nm_meta.get("top_numbers", [])}
                    if nm_meta else None)
+    # numbers drawn in the last 2 TOTO draws are swapped for their stronger neighbour (+1 / -1) everywhere
+    sh = strength.shift_sets(draws, r4, model_sets, model_ranks)
+    if sh["model"]:
+        model_sets = sh["model"]
+        nm_df = nm_df.copy()
+        for j, nums in enumerate(model_sets):
+            for i, n in enumerate(nums, start=1):
+                nm_df.iat[j, nm_df.columns.get_loc(f"n{i}")] = n
+            nm_df.iat[j, nm_df.columns.get_loc("sum")] = sum(nums)
+            nm_df.iat[j, nm_df.columns.get_loc("odd")] = sum(n % 2 for n in nums)
+            nm_df.iat[j, nm_df.columns.get_loc("even")] = sum(1 - n % 2 for n in nums)
+        nm_meta = {**nm_meta, "avoid": sh["repeats"]}
+    if sh["fourd"]:
+        r4 = {**r4, "avoid": sh["repeats"],
+              "sets": [{**x, "numbers": nums, "sum": sum(nums), "odd": sum(n % 2 for n in nums),
+                        "even": sum(1 - n % 2 for n in nums)} for x, nums in zip(r4["sets"], sh["fourd"])]}
     marks = strength.mark_final(draws, r4, model_sets, model_ranks)
+    for src in ("model", "fourd"):
+        for moved in sh[f"moved_{src}"]:
+            for new, old in moved.items():
+                if (src, new) in marks["tips"]:
+                    marks["tips"][(src, new)] += (f" · moved from {old:02d} (drawn in the last "
+                                                  f"{strength.REPEAT_DRAWS} draws)")
+    marks["repeats"] = sh["repeats"]
     return bundle, nm_df, nm_meta, r4, marks
 
 
@@ -1221,6 +1250,9 @@ def my_numbers_page():
                 'is the weight from your numbers (40%), times drawn in the last 20 TOTO draws (20%) and being the '
                 'axis or mirror of the last TOTO draw (10%). Hover over a ball for the reason.</div>',
                 unsafe_allow_html=True)
+    if r["moved"]:
+        st.caption("Drawn in the last 2 TOTO draws, so swapped for the stronger neighbour (+1 / −1): "
+                   + ", ".join(f"{old:02d} → {new:02d}" for new, old in sorted(r["moved"].items())))
     if r["from_input"] < 7:
         st.info(f"Your numbers give only {r['from_input']} TOTO numbers (1–49); the rest are the strongest TOTO "
                 "numbers by recent form. Add more numbers for a fuller result.")

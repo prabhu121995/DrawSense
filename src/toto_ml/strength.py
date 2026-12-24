@@ -26,6 +26,7 @@ N_STRONG = 3
 N_GREEN = 2  # of each game's 3 strong numbers, the 2 strongest blink green
 WEIGHTS = {"own": 0.40, "agree": 0.30, "recent": 0.20, "link": 0.10}
 WINDOW = 20
+REPEAT_DRAWS = 2  # numbers drawn in the last 2 TOTO draws are swapped for their stronger neighbour (+1 / -1)
 NUMBERS = range(1, 50)
 
 
@@ -133,6 +134,48 @@ def mark_final(draws: pd.DataFrame, fourd_result: dict | None, model_sets: list[
     return out
 
 
+def recent_numbers(draws: pd.DataFrame, n: int = REPEAT_DRAWS) -> set[int]:
+    """The winning numbers (not the additional) of the last ``n`` TOTO draws. ``draws`` oldest first."""
+    return {int(r[f"n{k}"]) for _, r in draws.tail(n).iterrows() for k in range(1, 7)}
+
+
+def shift_repeats(numbers, repeats: set[int], st: dict[int, float]) -> tuple[list[int], dict[int, int]]:
+    """Swap every number in ``repeats`` for its stronger neighbour (n-1 or n+1) that is 1-49, not itself a
+    repeat and not already in the set; when both neighbours are taken, look one step further out.
+    Returns the new set (sorted) and ``{new: old}`` for the numbers that were moved."""
+    keep = [int(n) for n in numbers if int(n) not in repeats]
+    taken, moved = set(keep), {}
+    for old in sorted(int(n) for n in numbers if int(n) in repeats):
+        for step in range(1, 49):
+            near = [m for m in (old - step, old + step) if 1 <= m <= 49 and m not in repeats and m not in taken]
+            if near:
+                new = max(near, key=lambda m: (st.get(m, 0.0), -m))
+                taken.add(new)
+                moved[new] = old
+                break
+        else:  # no free number at all: keep it
+            taken.add(old)
+    return sorted(taken), moved
+
+
+def shift_sets(draws: pd.DataFrame, fourd_result: dict | None, model_sets: list[list[int]] | None,
+               model_ranks: dict[int, int] | None) -> dict:
+    """``shift_repeats`` on every TOTO model set and 4D-inspired set, each by its own source's strength.
+    Returns ``{"repeats", "model": [...], "fourd": [...], "moved_model": [{new: old}, ...], "moved_fourd": [...]}``."""
+    repeats = recent_numbers(draws)
+    alone = shared_signals(draws, set(), set())
+    out = {"repeats": repeats, "model": None, "fourd": None, "moved_model": [], "moved_fourd": []}
+    if model_sets:
+        stm = strength({n: -(model_ranks or {}).get(n, 50) for n in NUMBERS}, alone)
+        res = [shift_repeats(s, repeats, stm) for s in model_sets]
+        out["model"], out["moved_model"] = [r[0] for r in res], [r[1] for r in res]
+    if fourd_result and fourd_result.get("ok"):
+        st4 = strength({int(n): float(v) for n, v in fourd_result["scores"].items()}, alone)
+        res = [shift_repeats(x["numbers"], repeats, st4) for x in fourd_result["sets"]]
+        out["fourd"], out["moved_fourd"] = [r[0] for r in res], [r[1] for r in res]
+    return out
+
+
 def my_numbers(draws: pd.DataFrame, values: list[str]) -> dict:
     """6 + 1 TOTO numbers from numbers the user typed in, worked out like the 4D-inspired sets.
 
@@ -144,12 +187,16 @@ def my_numbers(draws: pd.DataFrame, values: list[str]) -> dict:
     shared = shared_signals(draws, set(), set())
     st = strength(w, shared)
     order = sorted(NUMBERS, key=lambda n: (-w[n], -st[n], n))
-    six = sorted(order[:6])
+    repeats = recent_numbers(draws)
+    six, moved = shift_repeats(order[:6], repeats, st)
+    additional = next(n for n in order[6:] + list(NUMBERS) if n not in six and n not in repeats)
     strong = sorted(six, key=lambda n: (-st[n], n))[:N_STRONG]
-    return {"numbers": six, "additional": order[6], "green": strong[:N_GREEN], "gold": strong[N_GREEN:],
-            "strong": strong, "from_input": sum(1 for n in order[:7] if w[n] > 0),
-            "weights": w, "strength": st,
-            "tips": {n: reason(n, shared, f"weight {w[n]:.2f}") for n in order[:7]}}
+    tips = {n: reason(n, shared, f"weight {w[n]:.2f}") for n in six + [additional]}
+    for new, old in moved.items():
+        tips[new] += f" · moved from {old:02d} (drawn in the last {REPEAT_DRAWS} draws)"
+    return {"numbers": six, "additional": additional, "green": strong[:N_GREEN], "gold": strong[N_GREEN:],
+            "strong": strong, "from_input": sum(1 for n in order[:7] if w[n] > 0), "moved": moved,
+            "weights": w, "strength": st, "tips": tips}
 
 
 def backtest(draws: pd.DataFrame, fourd: pd.DataFrame, window: int = WINDOW) -> dict:
@@ -181,4 +228,4 @@ def backtest(draws: pd.DataFrame, fourd: pd.DataFrame, window: int = WINDOW) -> 
             "strong_hits_expected": N_STRONG * 6 / 49, "table": df}
 
 
-__all__ = ["mark_final", "my_numbers", "backtest", "pick_strong", "strength", "shared_signals", "linked_numbers"]
+__all__ = ["mark_final", "my_numbers", "shift_sets", "shift_repeats", "recent_numbers", "backtest", "pick_strong", "strength", "shared_signals", "linked_numbers"]

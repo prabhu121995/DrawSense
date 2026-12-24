@@ -67,9 +67,27 @@ def test_parse_values_pads_like_4d():
 def test_my_numbers_six_plus_one_with_two_green_one_gold():
     from toto_ml import strength
     draws = pd.DataFrame([{"draw_date": f"2026-11-{d:02d}", "draw_number": d, "additional": 7,
-                           **{f"n{k}": k + d % 5 for k in range(1, 7)}} for d in range(1, 21)])
-    r = strength.my_numbers(draws, ["0817", "0230"])
+                           **{f"n{k}": 30 + k + d % 5 for k in range(1, 7)}} for d in range(1, 21)])
+    r = strength.my_numbers(draws, ["0817", "0230"])  # last 2 draws are 31-40: nothing to move
     assert set(r["numbers"]) == {2, 3, 8, 17, 20, 30}   # 08 17 02 30 + mirrors 03 20; axes are above 49
     assert r["additional"] not in r["numbers"]
     assert len(r["green"]) == 2 and len(r["gold"]) == 1
     assert set(r["green"] + r["gold"]) <= set(r["numbers"])
+
+
+def test_shift_repeats_takes_stronger_free_neighbour():
+    from toto_ml import strength
+    st = {n: 0.0 for n in range(1, 50)} | {16: 0.9, 18: 0.1, 2: 0.5}
+    nums, moved = strength.shift_repeats([1, 5, 17, 30, 40, 49], {1, 17, 49, 48}, st)
+    assert moved == {16: 17, 2: 1, 47: 49}          # 17 -> 16 (stronger); 1 -> 2; 49 -> 47 (48 is a repeat too)
+    assert nums == [2, 5, 16, 30, 40, 47]
+    nums, moved = strength.shift_repeats([16, 17, 18, 20, 30, 40], {17}, st)
+    assert moved == {15: 17} and len(set(nums)) == 6  # both neighbours already in the set: one step further
+
+
+def test_my_numbers_never_uses_last_two_draws():
+    from toto_ml import strength
+    draws = pd.DataFrame([{"draw_date": f"2026-11-{d:02d}", "draw_number": d, "additional": 40,
+                           **{f"n{k}": k + d % 5 for k in range(1, 7)}} for d in range(1, 21)])
+    r = strength.my_numbers(draws, ["0817", "0230"])
+    assert not (set(r["numbers"]) | {r["additional"]}) & strength.recent_numbers(draws)
